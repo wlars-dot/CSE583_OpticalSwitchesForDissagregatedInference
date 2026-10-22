@@ -5,7 +5,7 @@
 # Usage:
 #   Option A (Run from your local laptop):
 #     bash check_cloudlab.sh <username>@<node0-hostname>
-#     Example: bash check_cloudlab.sh jdoe@pc123.emulab.net
+#     Example: bash check_cloudlab.sh jdoe@ms1035.utah.cloudlab.us
 #
 #   Option B (Run directly inside node0 on CloudLab):
 #     bash check_cloudlab.sh

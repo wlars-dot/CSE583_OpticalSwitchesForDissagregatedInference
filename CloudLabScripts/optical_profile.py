@@ -9,6 +9,9 @@ How to use in CloudLab:
   1. Go to Experiments -> Create Experiment Profile
   2. Click "Edit Source" (or upload this file) and paste the contents.
   3. Save and click "Instantiate".
+
+NOTE: CloudLab's geni-lib sandbox runs an older Python interpreter, so this
+file intentionally avoids f-strings and other Python 3.6+ only syntax.
 """
 
 import geni.portal as portal
@@ -44,45 +47,47 @@ if params.switch_hw_type:
     ocs_node.hardware_type = params.switch_hw_type
 ocs_node.disk_image = params.os_image
 
+# /etc/hosts entries added on every worker
+HOSTS_LINES = (
+    "10.10.1.1 ocs-node0\\n"
+    "10.10.1.2 ocs-node1\\n"
+    "10.10.1.3 ocs-node2\\n"
+    "10.10.1.4 ocs-node3\\n"
+    "10.10.1.254 optical-switch-ocs\\n"
+)
+
 # 2. Create 4 Worker / GPU Nodes (node0 .. node3), each with a dedicated
 #    point-to-point physical link to its own port on optical-switch.
 NUM_NODES = 4
 
 for i in range(NUM_NODES):
-    worker = request.RawPC(f"node{i}")
+    subnet = i + 1
+    worker = request.RawPC("node%d" % i)
     if params.worker_hw_type:
         worker.hardware_type = params.worker_hw_type
     worker.disk_image = params.os_image
 
-    # Worker interface (assigned 10.10.1.{i+1}/24 via startup script so all
-    # workers share a flat optical circuit subnet without RSpec subnet warnings)
-    w_iface = worker.addInterface(f"node{i}-if0")
-    w_iface.addAddress(rspec.IPv4Address(f"192.168.{i+1}.2", "255.255.255.0"))
+    # Worker side of the "fiber": 192.168.<i+1>.2/24
+    w_iface = worker.addInterface("node%d-if0" % i)
+    w_iface.addAddress(rspec.IPv4Address("192.168.%d.2" % subnet, "255.255.255.0"))
 
-    # Corresponding port on the optical-switch node
-    sw_iface = ocs_node.addInterface(f"sw-port{i}")
-    sw_iface.addAddress(rspec.IPv4Address(f"192.168.{i+1}.1", "255.255.255.0"))
+    # Switch side of the "fiber": 192.168.<i+1>.1/24
+    sw_iface = ocs_node.addInterface("sw-port%d" % i)
+    sw_iface.addAddress(rspec.IPv4Address("192.168.%d.1" % subnet, "255.255.255.0"))
 
-    # Point-to-point fiber link between worker i and switch port i
-    link = request.Link(f"fiber{i}")
+    # Point-to-point link between worker i and switch port i
+    link = request.Link("fiber%d" % i)
     link.addInterface(w_iface)
     link.addInterface(sw_iface)
 
-    # Startup command on worker to add flat optical subnet IP (10.10.1.{i+1}/24)
+    # Startup command: add a flat optical-circuit IP 10.10.1.<i+1>/24 on the
+    # same interface, so all workers share one subnet through the OCS emulator.
     worker_setup_cmd = (
-        f"sudo bash -c '"
-        f"IFACE=$(ip -o -4 addr show | awk \"/192\\.168\\.{i+1}\\.2/ {{print \\$2}}\"); "
-        f"if [ -n \"$IFACE\" ]; then "
-        f"  ip addr add 10.10.1.{i+1}/24 dev $IFACE || true; "
-        f"fi; "
-        f"grep -q \"10.10.1.1\" /etc/hosts || cat <<EOF >> /etc/hosts\n"
-        f"10.10.1.1 ocs-node0\n"
-        f"10.10.1.2 ocs-node1\n"
-        f"10.10.1.3 ocs-node2\n"
-        f"10.10.1.4 ocs-node3\n"
-        f"10.10.1.254 optical-switch\n"
-        f"EOF'"
-    )
+        "sudo bash -c '"
+        "IFACE=$(ip -o -4 addr show | grep \"192.168.%d.2/\" | awk \"{print \\$2}\"); "
+        "if [ -n \"$IFACE\" ]; then ip addr add 10.10.1.%d/24 dev $IFACE || true; fi; "
+        "grep -q ocs-node0 /etc/hosts || printf \"%s\" >> /etc/hosts'"
+    ) % (subnet, subnet, HOSTS_LINES)
     worker.addService(rspec.Execute(shell="sh", command=worker_setup_cmd))
 
 portal.context.printRequestRSpec()

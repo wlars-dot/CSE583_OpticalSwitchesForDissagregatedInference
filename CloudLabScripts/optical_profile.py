@@ -76,7 +76,12 @@ for i in range(NUM_NODES):
     sw_iface.addAddress(rspec.IPv4Address("192.168.%d.1" % subnet, "255.255.255.0"))
 
     # Point-to-point link between worker i and switch port i
+    # Enable VLAN tagging & link multiplexing so all 4 links can share a single
+    # physical experiment NIC port (e.g., on m510 nodes which only have 1 port).
     link = request.Link("fiber%d" % i)
+    link.link_multiplexing = True
+    link.vlan_tagging = True
+    link.best_effort = True
     link.addInterface(w_iface)
     link.addInterface(sw_iface)
 

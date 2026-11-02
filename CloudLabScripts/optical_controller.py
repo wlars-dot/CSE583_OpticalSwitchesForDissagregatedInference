@@ -96,7 +96,16 @@ def init_optical_switch() -> None:
             f"set Interface {iface} ofport_request={ofport}"
         )
         run_cmd(f"sudo ip link set {iface} up")
+        run_cmd(f"sudo ip link set {iface} promisc on")
         print(f"  -> Port {idx} (node{idx}) bound to {iface} (OpenFlow port {ofport})")
+
+    # Also ensure the underlying physical experiment NIC(s) have promiscuous mode
+    # enabled so VLAN-multiplexed unicast frames between worker MACs are never filtered.
+    link_out = run_cmd("ip -o link show", check=False)
+    for line in link_out.splitlines():
+        if "@" in line:
+            parent_dev = line.split(":")[1].strip().split("@")[1]
+            run_cmd(f"sudo ip link set {parent_dev} up promisc on", check=False)
 
     # Give the optical switch bridge its own IP address on the 10.10.1.0/24 subnet
     run_cmd(f"sudo ip link set {BRIDGE} up")

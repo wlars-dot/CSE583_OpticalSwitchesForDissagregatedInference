@@ -40,9 +40,9 @@ MATCHING_STATES = {
 CURRENT_STATE = {"name": "NONE", "pairs": [], "reconfig_ms": 5.0}
 
 
-def run_cmd(cmd: str, check: bool = True) -> str:
+def run_cmd(cmd: str, check: bool = True, input_text: str = None) -> str:
     result = subprocess.run(
-        cmd, shell=True, check=check, text=True, capture_output=True
+        cmd, shell=True, check=check, text=True, input=input_text, capture_output=True
     )
     return result.stdout.strip()
 
@@ -122,32 +122,32 @@ def apply_matching(
     """
     Emulates an Optical Circuit Switch reconfiguration:
       1. Clears active cross-connects (simulating mirror blackout during rotation).
-      2. Sleeps for `reconfig_ms` milliseconds.
-      3. Installs bidirectional Layer-1 port cross-connect rules for each pair.
+      2. Sleeps for the remaining `reconfig_ms` budget (subtracting `del-flows` overhead).
+      3. Installs bidirectional Layer-1 port cross-connect rules in a single `add-flows` call.
     """
     t0 = time.perf_counter()
 
     # Step 1: Blackout active circuits while "mirrors rotate"
+    t_del_start = time.perf_counter()
     run_cmd(f"sudo ovs-ofctl del-flows {BRIDGE}")
+    elapsed_del_s = time.perf_counter() - t_del_start
 
     # Step 2: Physical mirror reconfiguration delay
     if reconfig_ms > 0:
-        time.sleep(reconfig_ms / 1000.0)
+        remaining_s = max(0.0, (reconfig_ms / 1000.0) - elapsed_del_s)
+        if remaining_s > 0:
+            time.sleep(remaining_s)
 
-    # Step 3: Program bidirectional port-to-port cross-connects
-    flow_cmds = []
+    # Step 3: Program bidirectional port-to-port cross-connects in one call
+    flow_lines = []
     for p_a, p_b in pairs:
         of_a = p_a + 1
         of_b = p_b + 1
-        flow_cmds.append(
-            f"sudo ovs-ofctl add-flow {BRIDGE} 'priority=100,in_port={of_a},actions=output:{of_b}'"
-        )
-        flow_cmds.append(
-            f"sudo ovs-ofctl add-flow {BRIDGE} 'priority=100,in_port={of_b},actions=output:{of_a}'"
-        )
+        flow_lines.append(f"priority=100,in_port={of_a},actions=output:{of_b}")
+        flow_lines.append(f"priority=100,in_port={of_b},actions=output:{of_a}")
 
-    if flow_cmds:
-        run_cmd(" && ".join(flow_cmds))
+    if flow_lines:
+        run_cmd(f"sudo ovs-ofctl add-flows {BRIDGE} -", input_text="\n".join(flow_lines) + "\n")
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     CURRENT_STATE["name"] = state_name
@@ -159,6 +159,23 @@ def apply_matching(
         f"[OCS-Switch] State={state_name} | Circuits: [{pair_str}] "
         f"| Mirror Delay={reconfig_ms:.2f}ms (Total={elapsed_ms:.2f}ms)"
     )
+
+
+def apply_eps_mode() -> None:
+    """
+    Switches `br-ocs` to standard all-to-all Electrical Packet Switch (EPS) L2
+    forwarding (`actions=NORMAL`) with 0 ms reconfiguration delay.
+    """
+    t0 = time.perf_counter()
+    run_cmd(f"sudo ovs-ofctl del-flows {BRIDGE}")
+    run_cmd(f"sudo ovs-ofctl add-flow {BRIDGE} 'priority=100,actions=NORMAL'")
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    all_pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+    CURRENT_STATE["name"] = "EPS"
+    CURRENT_STATE["pairs"] = all_pairs
+    CURRENT_STATE["reconfig_ms"] = 0.0
+    print(f"[OCS-Switch] State=EPS (All-to-all NORMAL L2 switching, Total={elapsed_ms:.2f}ms)")
 
 
 def parse_custom_match(match_str: str) -> list[tuple[int, int]]:
@@ -207,6 +224,11 @@ class OCSRequestHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/reconfigure":
+            mode = params.get("mode", [""])[0].lower()
+            if mode == "eps":
+                apply_eps_mode()
+                self._send_json(200, CURRENT_STATE)
+                return
             reconfig_ms = float(params.get("reconfig_ms", [CURRENT_STATE["reconfig_ms"]])[0])
             if "state" in params:
                 state = params["state"][0].upper()
@@ -230,6 +252,7 @@ class OCSRequestHandler(BaseHTTPRequestHandler):
             {
                 "endpoints": [
                     "/status",
+                    "/reconfigure?mode=eps",
                     "/reconfigure?state=A&reconfig_ms=5",
                     "/reconfigure?match=0-2,1-3&reconfig_ms=5",
                 ]
@@ -248,6 +271,7 @@ class OCSRequestHandler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description="CloudLab Optical Circuit Switch Emulator")
     parser.add_argument("--init", action="store_true", help="Initialize OVS optical bridge on switch node")
+    parser.add_argument("--eps", action="store_true", help="Switch bridge to all-to-all EPS L2 NORMAL mode")
     parser.add_argument("--state", choices=["A", "B", "C"], help="Switch to predefined matching A, B, or C")
     parser.add_argument("--match", type=str, help="Custom port matching, e.g., '0-1,2-3'")
     parser.add_argument("--reconfig-ms", type=float, default=5.0, help="Mirror reconfiguration delay in ms (default: 5.0)")
@@ -261,7 +285,9 @@ def main():
     if args.init:
         init_optical_switch()
 
-    if args.state:
+    if args.eps:
+        apply_eps_mode()
+    elif args.state:
         apply_matching(MATCHING_STATES[args.state], reconfig_ms=args.reconfig_ms, state_name=args.state)
     elif args.match:
         pairs = parse_custom_match(args.match)
@@ -273,7 +299,7 @@ def main():
         print(f"[OCS-ControlPlane] Listening on http://0.0.0.0:{args.port} ...")
         HTTPServer(("0.0.0.0", args.port), OCSRequestHandler).serve_forever()
 
-    if not any([args.init, args.state, args.match, args.rotor, args.serve]):
+    if not any([args.init, args.eps, args.state, args.match, args.rotor, args.serve]):
         parser.print_help()
 
 

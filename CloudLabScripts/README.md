@@ -25,9 +25,16 @@ This directory contains scripts, CloudLab profiles, and documentation for:
     * **1 Central Optical Switch Node** (`optical-switch`, with 4 dedicated point-to-point fiber links and its own IP `10.10.1.254`)
 * **[`optical_controller.py`](./optical_controller.py)**
   * Runs on the `optical-switch` node to emulate physical optical cross-connects using Open vSwitch (`br-ocs`):
-    * Enforces exclusive 1-to-1 port permutation matchings (`A`, `B`, `C`, or custom pairs).
+    * Enforces exclusive 1-to-1 port permutation matchings (`A`, `B`, `C`, or custom pairs) or all-to-all EPS mode (`--eps`).
     * Emulates physical MEMS mirror reconfiguration blackout delay ($T_{\text{reconfig}}$, default `5.0 ms`).
     * Supports **On-Demand CLI/HTTP switching** (*TopoOpt*-style) and **Cyclic Rotor Switching** (*RotorNet*-style).
+* **[`run_disagg_benchmark.sh`](./run_disagg_benchmark.sh)**
+  * Automated benchmark runner (run from the repository root) for **2-Prefill + 2-Decode** disaggregated LLM inference over the emulated OCS (`ocs_naive`, `ocs_smart`, and `eps`), defaulting to `Qwen/Qwen2.5-3B-Instruct` (overridable via `--model`).
+* **[`disagg_inference/`](./disagg_inference/)**
+  * `common.py`: FP16 model loader, `/mydata` HF cache placement, zero-pickle contiguous FP16 KV-cache packing/unpacking, and framed TCP transfer helpers.
+  * `prefill_worker.py`: Prefill GPU server (`node0`, `node1`) generating token #1 + KV cache and streaming KV tensors over `10.10.1.x`.
+  * `decode_worker.py`: Decode GPU server (`node2`, `node3`) receiving KV frames on `10.10.1.3`/`10.10.1.4` and executing pipelined single-stream GPU decode.
+  * `coordinator.py`: Runs on `optical-switch`, drives identical workloads across `ocs_naive`, `ocs_smart`, and `eps`, logs **Total Job Time**, reconfigurations, TTFT, KV handoff delay, First ITL, and TPOT into CSV and Markdown tables.
 
 ---
 
@@ -184,7 +191,52 @@ This creates the Open vSwitch optical bridge (`br-ocs`), assigns `10.10.1.254` t
 
 ---
 
-## Part 3: Key References, Papers & Open-Source Codebases
+## Part 3: Real Disaggregated Prefill/Decode Inference Benchmark (`2P + 2D` on GPUs)
+
+Once `setup_cluster.sh` and `verify_cluster.sh` pass, you can run a real **2-Prefill + 2-Decode** LLM inference workload across your 4 GPU nodes (`node0, node1` = Prefill; `node2, node3` = Decode) and compare **Total Job Time**, **Reconfigurations**, **KV Handoff Delay**, **First ITL**, **TTFT**, and **TPOT** across `ocs_naive`, `ocs_smart`, and `eps`.
+
+### Architecture & Isolation
+* **Control Plane (`eno1` management IPs):** `coordinator.py` runs on `optical-switch` (stdlib Python only, no GPU libs needed), dispatches tokenized prompts to `node0`/`node1`, tracks Decode loads on `node2`/`node3`, and programs OVS `br-ocs`.
+* **Optical Data Plane (`10.10.1.1`–`10.10.1.4` over `br-ocs`):** `prefill_worker.py` stacks all FP16 `past_key_values` tensors into a contiguous buffer and streams raw bytes directly over TCP to `decode_worker.py` (`10.10.1.3` / `10.10.1.4`), physically traversing `optical-switch`.
+* **Policies Compared:**
+  * **`ocs_naive` (`LOAD` + `greedy`):** Picks the strictly least-loaded Decode GPU (ignoring optical state) and immediately flips `br-ocs` between **State B** (`node0<->node2, node1<->node3`) and **State C** (`node0<->node3, node1<->node2`) when needed, exposing mirror thrashing and pipeline stalls.
+  * **`ocs_smart` (`CIRCUIT` + `wait`):** Reuses the active optical circuit whenever `load[connected] <= load[other] + load_tolerance` (default `2`) and drains active/queued transfers on the current circuit before switching states.
+  * **`eps` (Electrical Packet Switch Baseline):** Sets OVS `br-ocs` to all-to-all `actions=NORMAL` (`0 ms` mirror delay) and routes to the least-loaded Decode worker.
+
+### Hardware Safeguards for Wisconsin `c240g5` (12 GB Tesla P100, Pascal `sm_60`)
+* Runs in **`torch.float16`** (`sm_60` lacks native `bfloat16`) inside `torch.inference_mode()`.
+* Uses a **single-stream GPU Decode queue** per Decode worker (decoupled from the optical TCP receiver thread) so 12 GB VRAM never OOMs while keeping Prefill, KV transfer, and Decode pipelined.
+* Automatically mounts CloudLab's spare storage at `/mydata` (`mkextrafs.pl /mydata`) when root `/` has `< 20 GB` free and sets `HF_HOME=/mydata/hf_cache` so downloading the default **`Qwen/Qwen2.5-3B-Instruct`** (~6.2 GB FP16) never fills the 16 GB root partition.
+
+### Running the Benchmark (From the Repository Root)
+
+1. **Default run (`Qwen/Qwen2.5-3B-Instruct`, `50 ms` reconfig, 20 requests per mode):**
+   ```bash
+   bash CloudLabScripts/run_disagg_benchmark.sh --env CloudLabScripts/cluster_hosts.env
+   ```
+   *(Or pass the 5 `<username>@<hostname>` targets positionally in order `switch node0 node1 node2 node3`, just like `setup_cluster.sh`.)*
+
+2. **Override the model, sweep multiple `reconfig_ms` values, or keep workers warm between runs:**
+   ```bash
+   # Use a smaller model (1.5B) and sweep 10, 20, 50, 100 ms mirror delays
+   bash CloudLabScripts/run_disagg_benchmark.sh \
+       --env CloudLabScripts/cluster_hosts.env \
+       --model Qwen/Qwen2.5-1.5B-Instruct \
+       --reconfig-ms-list 10,20,50,100 \
+       --num-requests 20 \
+       --keep-workers
+
+   # Stop background worker processes when finished (--keep-workers leaves them loaded)
+   bash CloudLabScripts/run_disagg_benchmark.sh \
+       --env CloudLabScripts/cluster_hosts.env \
+       --stop-workers
+   ```
+
+3. **Outputs:** Automatically downloaded to `results_cloudlab/<timestamp>/` (`summary_comparison.md`, `summary_comparison.csv`, and per-request `requests_<mode>_<reconfig>ms.csv`).
+
+---
+
+## Part 4: Key References, Papers & Open-Source Codebases
 
 Below are the foundational research projects and open-source repositories that simulate or emulate reconfigurable optical switches for data centers and ML systems:
 

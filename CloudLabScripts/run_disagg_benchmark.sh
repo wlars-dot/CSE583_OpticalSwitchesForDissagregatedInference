@@ -255,6 +255,10 @@ if [ -n "$IFACE" ] && [ -n "$IDX" ]; then
         sudo ip addr add "10.10.1.${IDX}/24" dev "$IFACE" || true
     fi
 fi
+
+if ! python3 -c "import torch, transformers; from transformers import AutoModelForCausalLM; assert torch.cuda.is_available() and transformers.is_torch_available(); _ = AutoModelForCausalLM" >/dev/null 2>&1; then
+    python3 -m pip install "transformers==4.48.3" "accelerate==1.3.0" "safetensors>=0.4.3,<0.6" "numpy<2" requests || exit 1
+fi
 REMOTE_EOF
     ) >/tmp/disagg_prep_${i}.log 2>&1 &
     PIDS[$i]=$!

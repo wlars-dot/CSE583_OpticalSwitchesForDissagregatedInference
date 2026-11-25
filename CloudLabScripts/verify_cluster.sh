@@ -280,7 +280,7 @@ for i in 0 1 2 3; do
     fi
 
     TORCH_OUT=$(ssh "${SSH_OPTS[@]}" "$host" \
-        "python3 -c 'import torch, transformers; assert torch.cuda.is_available(); x = torch.randn(512, 512, device=\"cuda\"); _ = (x @ x).mean().item(); print(torch.cuda.get_device_name(0), \"Cap:\", torch.cuda.get_device_capability(0), \"torch:\", torch.__version__, \"transformers:\", transformers.__version__)'" </dev/null 2>/dev/null || true)
+        "python3 -c 'import torch, transformers; from transformers import AutoModelForCausalLM; assert torch.cuda.is_available() and transformers.is_torch_available(); _ = AutoModelForCausalLM; x = torch.randn(512, 512, device=\"cuda\"); _ = (x @ x).mean().item(); print(torch.cuda.get_device_name(0), \"Cap:\", torch.cuda.get_device_capability(0), \"torch:\", torch.__version__, \"transformers:\", transformers.__version__)'" </dev/null 2>/dev/null || true)
     if [ -n "$TORCH_OUT" ]; then
         record_pass "node${i} PyTorch CUDA + matmul + transformers: ${TORCH_OUT}"
     else

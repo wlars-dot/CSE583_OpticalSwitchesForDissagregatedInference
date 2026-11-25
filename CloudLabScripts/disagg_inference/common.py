@@ -69,6 +69,25 @@ def load_model_and_tokenizer(model_name: str, device: str = "cuda"):
     )
     model = model.to(device=device, dtype=torch.float16)
     model.eval()
+
+    # Verify default attention backend works on Pascal (sm_60); fall back to eager if needed.
+    try:
+        with torch.inference_mode():
+            test_ids = torch.randint(10, 1000, (1, 4), device=device, dtype=torch.long)
+            _ = model(input_ids=test_ids, use_cache=True)
+    except RuntimeError:
+        del model
+        if device.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name,
+            torch_dtype=torch.float16,
+            low_cpu_mem_usage=True,
+            attn_implementation="eager",
+        )
+        model = model.to(device=device, dtype=torch.float16)
+        model.eval()
+
     return model, tokenizer
 
 

@@ -345,7 +345,7 @@ fi
 NEED_PIP=0
 if [ "${FORCE_PIP:-0}" -eq 1 ]; then
     NEED_PIP=1
-elif ! python3 -c "import torch, transformers, accelerate, safetensors, requests; assert torch.cuda.is_available()" >/dev/null 2>&1; then
+elif ! python3 -c "import torch, transformers, accelerate, safetensors, requests; from transformers import AutoModelForCausalLM; assert torch.cuda.is_available() and transformers.is_torch_available(); _ = AutoModelForCausalLM" >/dev/null 2>&1; then
     NEED_PIP=1
 fi
 
@@ -354,12 +354,12 @@ if [ "$NEED_PIP" -eq 1 ]; then
     python3 -m pip install --upgrade pip || exit 1
     python3 -m pip install torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 \
         --index-url https://download.pytorch.org/whl/cu121 || exit 1
-    python3 -m pip install transformers accelerate safetensors requests numpy || exit 1
+    python3 -m pip install "transformers==4.48.3" "accelerate==1.3.0" "safetensors>=0.4.3,<0.6" "numpy<2" requests || exit 1
 else
     echo "PyTorch + inference libraries already installed and CUDA is available."
 fi
 
-python3 -c "import torch, transformers; assert torch.cuda.is_available(); x = torch.randn(1024, 1024, device='cuda'); val = (x @ x).mean().item(); print('CUDA OK:', torch.cuda.get_device_name(0), '| Cap:', torch.cuda.get_device_capability(0), '| torch:', torch.__version__, '| transformers:', transformers.__version__, '| matmul:', round(val, 4))" || exit 1
+python3 -c "import torch, transformers; from transformers import AutoModelForCausalLM; assert torch.cuda.is_available() and transformers.is_torch_available(); _ = AutoModelForCausalLM; x = torch.randn(1024, 1024, device='cuda'); val = (x @ x).mean().item(); print('CUDA OK:', torch.cuda.get_device_name(0), '| Cap:', torch.cuda.get_device_capability(0), '| torch:', torch.__version__, '| transformers:', transformers.__version__, '| matmul:', round(val, 4))" || exit 1
 REMOTE_EOF
     ) >"${LOG_DIR}/node${i}_python.log" 2>&1 &
     PIDS[$i]=$!

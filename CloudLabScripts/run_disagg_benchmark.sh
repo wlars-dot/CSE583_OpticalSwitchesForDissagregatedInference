@@ -102,7 +102,7 @@ stop_all_workers() {
     local i
     for i in 0 1 2 3; do
         ssh "${SSH_OPTS[@]}" "${hosts[$i]}" \
-            "pkill -f 'disagg_inference/(prefill|decode)_worker\.py' || true" </dev/null >/dev/null 2>&1 &
+            "pkill -f '[d]isagg_inference/(prefill|decode)_worker\.py' || true" </dev/null >/dev/null 2>&1 &
         pids[$i]=$!
     done
     for i in 0 1 2 3; do
@@ -333,7 +333,9 @@ for i in 0 1 2 3; do
 
     echo "  [START] node${i} (${role}-${wid}) loading ${MODEL} ..."
     ssh "${SSH_OPTS[@]}" "$host" \
-        "pkill -f 'disagg_inference/(prefill|decode)_worker\.py' || true; sleep 1; nohup python3 ~/disagg_bench/disagg_inference/${script} --worker-id ${wid} --model '${MODEL}' --control-port 8100 --optical-ip ${opt_ip} ${extra_flags} > ~/disagg_bench/worker.log 2>&1 < /dev/null &" </dev/null
+        "pkill -f '[d]isagg_inference/(prefill|decode)_worker\.py' || true" </dev/null >/dev/null 2>&1 || true
+    ssh "${SSH_OPTS[@]}" "$host" \
+        "nohup python3 ~/disagg_bench/disagg_inference/${script} --worker-id ${wid} --model '${MODEL}' --control-port 8100 --optical-ip ${opt_ip} ${extra_flags} > ~/disagg_bench/worker.log 2>&1 < /dev/null & echo \$! > ~/disagg_bench/worker.pid" </dev/null
 done
 
 echo ""
@@ -354,7 +356,7 @@ while true; do
             echo "  [READY] node${i} (${host}) is ready!"
         else
             # Fail fast if worker process exited
-            ALIVE=$(ssh "${SSH_OPTS[@]}" "$host" "pgrep -f 'disagg_inference/(prefill|decode)_worker\.py' || true" </dev/null 2>/dev/null)
+            ALIVE=$(ssh "${SSH_OPTS[@]}" "$host" "pgrep -f '[d]isagg_inference/(prefill|decode)_worker\.py' || true" </dev/null 2>/dev/null)
             if [ -z "$ALIVE" ]; then
                 echo "ERROR: Worker on node${i} (${host}) exited prematurely! Last 40 log lines:" >&2
                 ssh "${SSH_OPTS[@]}" "$host" "tail -n 40 ~/disagg_bench/worker.log" </dev/null >&2 || true

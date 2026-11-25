@@ -12,6 +12,13 @@ This directory contains scripts, CloudLab profiles, and documentation for:
 * **[`check_cloudlab.sh`](./check_cloudlab.sh)**
   * Automated discovery and connectivity script for 4-node CloudLab experiments (`pytorch-cluster` or `small-lan`).
   * Discovers all node LAN IPs from `/etc/hosts`, tests node-to-node switch RTT via `ping`, prints the Layer-2 switch ARP/MAC forwarding table (`ip -4 neigh show`), and inventories each node's CPU/GPU hardware.
+* **[`setup_cluster.sh`](./setup_cluster.sh)**
+  * Automated setup script (run from your laptop; Bash 3.2+ / macOS compatible) for the 5-node CloudLab GPU + Optical Switch topology.
+  * Deploys and initializes `optical_controller.py` on `optical-switch`, installs `nvidia-driver-535-server` (and reboots if needed) on `node0`–`node3`, configures `10.10.1.1`–`10.10.1.4` + `/etc/hosts`, and installs Pascal (`sm_60`) compatible `torch==2.5.1` (`cu121`) + `transformers`.
+* **[`verify_cluster.sh`](./verify_cluster.sh)**
+  * Automated end-to-end verification script (run from your laptop; Bash 3.2+ / macOS compatible) checking `optical-switch` health, worker optical IPs, `nvidia-smi`, PyTorch CUDA matmul, and live optical circuit switching across States A, B, and C.
+* **[`cluster_hosts.env.example`](./cluster_hosts.env.example)**
+  * Template for saving your 5 CloudLab `<username>@<hostname>` targets from **List View** so you can run `setup_cluster.sh` and `verify_cluster.sh` with `--env cluster_hosts.env`.
 * **[`optical_profile.py`](./optical_profile.py)**
   * Custom CloudLab `geni-lib` profile that provisions **5 bare-metal nodes** in a star topology:
     * **4 Worker/GPU Nodes** (`node0`–`node3`, given optical circuit IPs `10.10.1.1`–`10.10.1.4`)
@@ -39,10 +46,10 @@ On the **Parameter Configuration** step, set:
 * **Select OS Image:** Keep default (pre-configured Ubuntu / CUDA / PyTorch image).
 * **Optional Physical Node Type:**
   * **For quick CPU/network testing (Utah cluster):** `m510` (Intel Xeon D-1548, 64 GB RAM, dual 10Gb NICs — high availability, fast boot, no GPU).
-  * **For actual GPU nodes:**
-    * **Wisconsin cluster:** `c240g5` (1x NVIDIA P100 GPU per server) or `c4130` (4x NVIDIA V100 GPUs in a single server)
-    * **Utah cluster:** `xl170` (NVIDIA P100 GPU)
-    * **Clemson cluster:** `r7525` or `d7525` (AMD EPYC with NVIDIA GPUs)
+  * **For actual GPU nodes (x86_64):**
+    * **Wisconsin cluster:** `c240g5` (1× NVIDIA P100 12 GB per server), `c4130` (4× NVIDIA V100 16 GB per server), or `d7525` (1× NVIDIA A30 24 GB per server)
+    * **Clemson cluster:** `r7525` (2× NVIDIA GPUs per server)
+    * *(Note: `xl170` and `c6525` at Utah are CPU-only nodes.)*
   * *(Check real-time free node counts first under **Status $\rightarrow$ Resource Availability**).*
 * **Use XEN VMs:** Keep **Unchecked (`False`)** so bare-metal machines (`RawPC`) are allocated.
 
@@ -98,11 +105,49 @@ Unlike an electrical Layer-2 Ethernet switch (which allows all-to-all packet swi
 2. Click **Edit Source**, paste the contents of [`optical_profile.py`](./optical_profile.py), and save the profile.
 3. Click **Instantiate** to launch the 5-node star topology (`node0`–`node3` wired via 4 point-to-point links into `optical-switch`).
 
+### Automated Setup & Verification (From Your Laptop)
+Once all 5 nodes are **Ready (Green)** and your SSH key is registered under **Username $\rightarrow$ Manage SSH Keys** in CloudLab, you can automate the entire switch + GPU driver + PyTorch (`2.5.1+cu121` for Pascal `sm_60`) setup and verification from the **repository root**:
+
+* **Where to find `<username>` and `<hostname>`:** Open your running CloudLab experiment page $\rightarrow$ click the **List View** tab $\rightarrow$ look at the **SSH command** column (`ssh <username>@<hostname>`). Copy the `<username>@<hostname>` part for `optical-switch` and `node0`–`node3`.
+
+1. **Option A — Pass all 5 SSH targets directly in `<username>@<hostname>` format** (in exact order `switch node0 node1 node2 node3`):
+   ```bash
+   bash CloudLabScripts/setup_cluster.sh \
+       <username>@<switch-hostname> \
+       <username>@<node0-hostname> \
+       <username>@<node1-hostname> \
+       <username>@<node2-hostname> \
+       <username>@<node3-hostname>
+
+   bash CloudLabScripts/verify_cluster.sh \
+       <username>@<switch-hostname> \
+       <username>@<node0-hostname> \
+       <username>@<node1-hostname> \
+       <username>@<node2-hostname> \
+       <username>@<node3-hostname>
+   ```
+
+2. **Option B — Save your hosts in an env file** (using [`cluster_hosts.env.example`](./cluster_hosts.env.example)):
+   ```bash
+   cp CloudLabScripts/cluster_hosts.env.example CloudLabScripts/cluster_hosts.env
+   # Edit CloudLabScripts/cluster_hosts.env with your 5 <username>@<hostname> strings from List View
+   bash CloudLabScripts/setup_cluster.sh --env CloudLabScripts/cluster_hosts.env
+   bash CloudLabScripts/verify_cluster.sh --env CloudLabScripts/cluster_hosts.env
+   ```
+
+*(If you prefer doing the switch and ping steps manually, follow Steps 2–3 below.)*
+
 ### Step 2: Initialize the Optical Switch (`optical-switch` node)
-Once all 5 nodes are **Ready (Green)**, open a shell on **`optical-switch`**, copy [`optical_controller.py`](./optical_controller.py) onto it, and run:
+Once all 5 nodes are **Ready (Green)**, copy [`optical_controller.py`](./optical_controller.py) from the **repository root** onto `optical-switch` (using `<username>@<switch-hostname>` from the **List View** tab):
 
 ```bash
-python3 optical_controller.py --init
+scp CloudLabScripts/optical_controller.py <username>@<switch-hostname>:~/
+```
+
+Then open a shell on **`optical-switch`** and run:
+
+```bash
+python3 ~/optical_controller.py --init
 ```
 
 This creates the Open vSwitch optical bridge (`br-ocs`), assigns `10.10.1.254` to the switch, and sets **State A**:

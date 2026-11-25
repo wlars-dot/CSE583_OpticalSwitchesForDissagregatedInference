@@ -88,11 +88,9 @@ for i in range(NUM_NODES):
     # Startup command: add a flat optical-circuit IP 10.10.1.<i+1>/24 on the
     # same interface, so all workers share one subnet through the OCS emulator.
     worker_setup_cmd = (
-        "sudo bash -c '"
-        "IFACE=$(ip -o -4 addr show | grep \"192.168.%d.2/\" | awk \"{print \\$2}\"); "
-        "if [ -n \"$IFACE\" ]; then ip addr add 10.10.1.%d/24 dev $IFACE || true; fi; "
-        "grep -q ocs-node0 /etc/hosts || printf \"%s\" >> /etc/hosts'"
-    ) % (subnet, subnet, HOSTS_LINES)
+        "sudo ip addr add 10.10.1.%d/24 dev "
+        "$(ip -o -4 addr show | awk '/192\\.168\\.%d\\.2/ {print $2}') || true"
+    ) % (subnet, subnet)
     worker.addService(rspec.Execute(shell="sh", command=worker_setup_cmd))
 
 portal.context.printRequestRSpec()

@@ -1,4 +1,4 @@
+.DS_Store
 CloudLabScripts/cluster_hosts.env
-results_cloudlab/
 __pycache__/
 *.py[cod]

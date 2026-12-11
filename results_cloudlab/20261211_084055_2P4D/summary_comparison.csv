@@ -1,0 +1,4 @@
+topology,mode,reconfig_ms_cfg,num_requests,total_job_time_s,req_per_s,tok_per_s,reconfigurations,proactive_reconfigs,stalled_reconfig_reqs,mean_ttft_ms,mean_handoff_ms,p95_handoff_ms,max_handoff_ms,mean_first_itl_ms,mean_tpot_ms,mean_e2e_ms
+2P+4D,ocs_naive,50.0,200,90.793,2.203,61.72,262,103,159,806.61,184.24,298.12,423.56,2469.37,194.3,5490.55
+2P+4D,ocs_smart,50.0,200,93.416,2.141,59.99,37,37,0,807.92,70.03,106.98,140.2,3633.18,245.7,6764.3
+2P+4D,eps,0.0,200,87.663,2.281,63.93,0,0,0,808.78,67.11,105.55,188.25,1971.8,176.94,5071.17

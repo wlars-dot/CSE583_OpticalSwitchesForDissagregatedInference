@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# CloudLab 5-Node GPU + Optical Circuit Switch (OCS) Automated Setup Script
+# CloudLab N-Node GPU + Optical Circuit Switch (OCS) Automated Setup Script
+#
+# Supports 4 workers (5-node 2P+2D), 8 workers (9-node 4P+4D / 2P+4D / 4P+2D),
+# or any N-worker star topology (`NODE0_HOST..NODE{N-1}_HOST`).
 #
 # Compatibility: Bash 3.2+ (macOS default bash & Linux).
 #
 # Usage (run from the repository root on your local laptop):
-#   Option A — Positional SSH targets in exact <username>@<hostname> format:
-#     bash CloudLabScripts/setup_cluster.sh \
-#       <switch_user@host> <node0_user@host> <node1_user@host> <node2_user@host> <node3_user@host>
-#
-#   Option B — Load hosts from an env file (see CloudLabScripts/cluster_hosts.env.example):
+#   Option A — Load hosts from an env file (see CloudLabScripts/cluster_hosts.env.example):
 #     bash CloudLabScripts/setup_cluster.sh --env CloudLabScripts/cluster_hosts.env
 #
-# Optional flags:
-#   --skip-switch    Skip copying/initializing optical_controller.py on optical-switch
-#   --skip-workers   Skip NVIDIA driver + PyTorch/IP setup on node0..node3
-#   --force-pip      Force reinstalling PyTorch + transformers even if already present
-#   -h, --help       Show this help message
+#   Option B — Positional SSH targets in exact <username>@<hostname> format:
+#     bash CloudLabScripts/setup_cluster.sh \
+#       <switch_user@host> <node0_user@host> ... <node{N-1}_user@host>
 # ==============================================================================
 
 set -u
@@ -31,23 +28,19 @@ ENV_FILE=""
 POSITIONAL=()
 
 SWITCH_HOST="${SWITCH_HOST:-}"
-NODE0_HOST="${NODE0_HOST:-}"
-NODE1_HOST="${NODE1_HOST:-}"
-NODE2_HOST="${NODE2_HOST:-}"
-NODE3_HOST="${NODE3_HOST:-}"
 
 print_usage() {
     cat <<'EOF'
 Usage (run from the repository root):
-  bash CloudLabScripts/setup_cluster.sh [options] <switch_user@host> <node0_user@host> <node1_user@host> <node2_user@host> <node3_user@host>
   bash CloudLabScripts/setup_cluster.sh [options] --env CloudLabScripts/cluster_hosts.env
+  bash CloudLabScripts/setup_cluster.sh [options] <switch_user@host> <node0_user@host> ... <node{N-1}_user@host>
 
 Required SSH target format:
   Every host must be provided as <username>@<hostname>, found in the
   "SSH command" column of your CloudLab experiment's "List View" tab.
 
 Options:
-  --env <file>     Source SWITCH_HOST and NODE0_HOST..NODE3_HOST from <file>
+  --env <file>     Source SWITCH_HOST and NODE0_HOST..NODE{N-1}_HOST from <file>
   --skip-switch    Skip optical-switch setup
   --skip-workers   Skip worker node driver/IP/PyTorch setup
   --force-pip      Reinstall PyTorch 2.5.1+cu121 & transformers even if present
@@ -107,6 +100,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+WORKER_HOSTS=()
 if [ -n "$ENV_FILE" ]; then
     if [ ! -f "$ENV_FILE" ]; then
         echo "ERROR: Env file not found: $ENV_FILE" >&2
@@ -118,18 +112,46 @@ if [ -n "$ENV_FILE" ]; then
     fi
     # shellcheck disable=SC1090
     . "$ENV_FILE"
+
+    idx=0
+    while [ "$idx" -lt 32 ]; do
+        eval "nh=\${NODE${idx}_HOST:-}"
+        if [ -z "$nh" ]; then
+            break
+        fi
+        WORKER_HOSTS[$idx]="$nh"
+        idx=$((idx + 1))
+    done
+
+    # Check for accidentally gapped NODE<k>_HOST definitions
+    check_idx=$((idx + 1))
+    while [ "$check_idx" -lt 32 ]; do
+        eval "later_nh=\${NODE${check_idx}_HOST:-}"
+        if [ -n "$later_nh" ]; then
+            echo "ERROR: Found NODE${check_idx}_HOST set, but NODE${idx}_HOST is missing/empty." >&2
+            exit 1
+        fi
+        check_idx=$((check_idx + 1))
+    done
 else
-    if [ "${#POSITIONAL[@]}" -ne 5 ]; then
-        echo "ERROR: Expected 5 positional <username>@<hostname> arguments (got ${#POSITIONAL[@]})." >&2
+    if [ "${#POSITIONAL[@]}" -lt 3 ]; then
+        echo "ERROR: Expected <switch> plus at least 2 worker <username>@<hostname> arguments (got ${#POSITIONAL[@]})." >&2
         echo "" >&2
         print_usage >&2
         exit 1
     fi
     SWITCH_HOST="${POSITIONAL[0]}"
-    NODE0_HOST="${POSITIONAL[1]}"
-    NODE1_HOST="${POSITIONAL[2]}"
-    NODE2_HOST="${POSITIONAL[3]}"
-    NODE3_HOST="${POSITIONAL[4]}"
+    idx=1
+    while [ "$idx" -lt "${#POSITIONAL[@]}" ]; do
+        WORKER_HOSTS[$((idx - 1))]="${POSITIONAL[$idx]}"
+        idx=$((idx + 1))
+    done
+fi
+
+NUM_WORKERS="${#WORKER_HOSTS[@]}"
+if [ "$NUM_WORKERS" -lt 2 ]; then
+    echo "ERROR: Need at least 2 worker hosts defined (NODE0_HOST, NODE1_HOST, ...); found ${NUM_WORKERS}." >&2
+    exit 1
 fi
 
 VALIDATION_FAILED=0
@@ -137,10 +159,11 @@ if [ "$SKIP_SWITCH" -eq 0 ] || [ -n "$SWITCH_HOST" ]; then
     validate_target "optical-switch" "$SWITCH_HOST" || VALIDATION_FAILED=1
 fi
 if [ "$SKIP_WORKERS" -eq 0 ]; then
-    validate_target "node0" "$NODE0_HOST" || VALIDATION_FAILED=1
-    validate_target "node1" "$NODE1_HOST" || VALIDATION_FAILED=1
-    validate_target "node2" "$NODE2_HOST" || VALIDATION_FAILED=1
-    validate_target "node3" "$NODE3_HOST" || VALIDATION_FAILED=1
+    i=0
+    while [ "$i" -lt "$NUM_WORKERS" ]; do
+        validate_target "node${i}" "${WORKER_HOSTS[$i]}" || VALIDATION_FAILED=1
+        i=$((i + 1))
+    done
 fi
 if [ "$VALIDATION_FAILED" -ne 0 ]; then
     echo "" >&2
@@ -148,8 +171,10 @@ if [ "$VALIDATION_FAILED" -ne 0 ]; then
     exit 1
 fi
 
-WORKER_HOSTS=("$NODE0_HOST" "$NODE1_HOST" "$NODE2_HOST" "$NODE3_HOST")
+TOTAL_NODES=$((NUM_WORKERS + 1))
+LAST_WORKER=$((NUM_WORKERS - 1))
 LOG_DIR="$(mktemp -d /tmp/cloudlab_setup.XXXXXX)"
+echo "Detected ${TOTAL_NODES}-node cluster: optical-switch + ${NUM_WORKERS} GPU workers (node0..node${LAST_WORKER})"
 echo "Logs will be saved under: ${LOG_DIR}"
 echo ""
 
@@ -168,7 +193,7 @@ if [ "$SKIP_SWITCH" -eq 0 ]; then
     fi
 
     echo "=============================================================================="
-    echo " PHASE 1: Configuring optical-switch (${SWITCH_HOST})"
+    echo " PHASE 1: Configuring optical-switch (${SWITCH_HOST}) with ${NUM_WORKERS} ports"
     echo "=============================================================================="
     echo "[switch] Copying optical_controller.py via scp..."
     if ! scp "${SSH_OPTS[@]}" "$CONTROLLER_PATH" "${SWITCH_HOST}:~/"; then
@@ -183,8 +208,8 @@ if [ "$SKIP_SWITCH" -eq 0 ]; then
     fi
     echo "[switch] Verified remote optical_controller.py (${REMOTE_LINES} lines)."
 
-    echo "[switch] Running python3 ~/optical_controller.py --init ..."
-    if ! ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" "python3 ~/optical_controller.py --init" </dev/null; then
+    echo "[switch] Running python3 ~/optical_controller.py --init --num-ports ${NUM_WORKERS} ..."
+    if ! ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" "python3 ~/optical_controller.py --init --num-ports ${NUM_WORKERS}" </dev/null; then
         echo "ERROR: Failed to initialize optical_controller.py on ${SWITCH_HOST}." >&2
         exit 1
     fi
@@ -200,11 +225,12 @@ fi
 # PHASE 2: Install NVIDIA Driver (535-server) + pip/venv & Reboot in Parallel
 # ==============================================================================
 echo "=============================================================================="
-echo " PHASE 2: Installing NVIDIA drivers (535-server) on node0..node3 in parallel"
+echo " PHASE 2: Installing NVIDIA drivers (535-server) on node0..node${LAST_WORKER} in parallel"
 echo "=============================================================================="
 
 PIDS=()
-for i in 0 1 2 3; do
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
     host="${WORKER_HOSTS[$i]}"
     (
         echo "[node${i}] Target: ${host}"
@@ -236,16 +262,19 @@ for i in 0 1 2 3; do
     ) >"${LOG_DIR}/node${i}_driver.log" 2>&1 &
     PIDS[$i]=$!
     echo "  -> Started driver check/install for node${i} (PID ${PIDS[$i]}, log: ${LOG_DIR}/node${i}_driver.log)"
+    i=$((i + 1))
 done
 
 DRIVER_FAILED=0
-for i in 0 1 2 3; do
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
     if wait "${PIDS[$i]}"; then
         echo "  [OK]   node${i} Phase 2 finished."
     else
         echo "  [FAIL] node${i} Phase 2 failed. See ${LOG_DIR}/node${i}_driver.log" >&2
         DRIVER_FAILED=1
     fi
+    i=$((i + 1))
 done
 if [ "$DRIVER_FAILED" -ne 0 ]; then
     exit 1
@@ -253,11 +282,13 @@ fi
 
 # Poll rebooted nodes until SSH + nvidia-smi come back up
 ANY_REBOOTED=0
-for i in 0 1 2 3; do
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
     if [ -f "${LOG_DIR}/node${i}.rebooted" ]; then
         ANY_REBOOTED=1
         break
     fi
+    i=$((i + 1))
 done
 
 if [ "$ANY_REBOOTED" -eq 1 ]; then
@@ -265,10 +296,11 @@ if [ "$ANY_REBOOTED" -eq 1 ]; then
     echo "Waiting 25s for rebooted worker nodes to begin booting back up..."
     sleep 25
 
-    DEADLINE=$(( $(date +%s) + 360 ))
+    DEADLINE=$(( $(date +%s) + 420 ))
     while true; do
         PENDING=0
-        for i in 0 1 2 3; do
+        i=0
+        while [ "$i" -lt "$NUM_WORKERS" ]; do
             if [ -f "${LOG_DIR}/node${i}.rebooted" ] && [ ! -f "${LOG_DIR}/node${i}.up" ]; then
                 host="${WORKER_HOSTS[$i]}"
                 if ssh "${SSH_OPTS[@]}" -o BatchMode=yes "$host" "nvidia-smi >/dev/null 2>&1" </dev/null; then
@@ -278,6 +310,7 @@ if [ "$ANY_REBOOTED" -eq 1 ]; then
                     PENDING=1
                 fi
             fi
+            i=$((i + 1))
         done
 
         if [ "$PENDING" -eq 0 ]; then
@@ -286,11 +319,13 @@ if [ "$ANY_REBOOTED" -eq 1 ]; then
 
         NOW=$(date +%s)
         if [ "$NOW" -ge "$DEADLINE" ]; then
-            echo "ERROR: Timed out waiting 360s for rebooted worker nodes to come back with nvidia-smi." >&2
-            for i in 0 1 2 3; do
+            echo "ERROR: Timed out waiting 420s for rebooted worker nodes to come back with nvidia-smi." >&2
+            i=0
+            while [ "$i" -lt "$NUM_WORKERS" ]; do
                 if [ -f "${LOG_DIR}/node${i}.rebooted" ] && [ ! -f "${LOG_DIR}/node${i}.up" ]; then
                     echo "  -> node${i} (${WORKER_HOSTS[$i]}) is still unreachable or nvidia-smi failed." >&2
                 fi
+                i=$((i + 1))
             done
             exit 1
         fi
@@ -304,15 +339,16 @@ echo ""
 # PHASE 3: Optical IPs, /etc/hosts, and P100-Compatible PyTorch Stack
 # ==============================================================================
 echo "=============================================================================="
-echo " PHASE 3: Configuring optical IPs + PyTorch 2.5.1 (cu121) on node0..node3"
+echo " PHASE 3: Configuring optical IPs + PyTorch 2.5.1 (cu121) on node0..node${LAST_WORKER}"
 echo "=============================================================================="
 
 PIDS=()
-for i in 0 1 2 3; do
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
     host="${WORKER_HOSTS[$i]}"
     (
         echo "[node${i}] Configuring ${host}..."
-        ssh "${SSH_OPTS[@]}" "$host" "FORCE_PIP=${FORCE_PIP} bash -s" <<'REMOTE_EOF'
+        ssh "${SSH_OPTS[@]}" "$host" "FORCE_PIP=${FORCE_PIP} NUM_WORKERS=${NUM_WORKERS} bash -s" <<'REMOTE_EOF'
 set -u
 
 IFACE=$(ip -o -4 addr show | awk '/192\.168\./ {print $2; exit}')
@@ -329,17 +365,17 @@ else
     echo "10.10.1.${IDX}/24 already configured on ${IFACE}."
 fi
 
-if ! grep -q "ocs-node0" /etc/hosts; then
-    sudo tee -a /etc/hosts >/dev/null <<'HOSTS_EOF'
-10.10.1.1 ocs-node0
-10.10.1.2 ocs-node1
-10.10.1.3 ocs-node2
-10.10.1.4 ocs-node3
-10.10.1.254 optical-switch-ocs
-HOSTS_EOF
-    echo "Added ocs-node0..3 and optical-switch-ocs entries to /etc/hosts."
-else
-    echo "/etc/hosts already contains ocs-node entries."
+k=0
+while [ "$k" -lt "${NUM_WORKERS:-4}" ]; do
+    hip="10.10.1.$((k + 1))"
+    hname="ocs-node${k}"
+    if ! grep -q "[[:space:]]${hname}\$" /etc/hosts; then
+        echo "${hip} ${hname}" | sudo tee -a /etc/hosts >/dev/null
+    fi
+    k=$((k + 1))
+done
+if ! grep -q "optical-switch-ocs" /etc/hosts; then
+    echo "10.10.1.254 optical-switch-ocs" | sudo tee -a /etc/hosts >/dev/null
 fi
 
 NEED_PIP=0
@@ -364,10 +400,12 @@ REMOTE_EOF
     ) >"${LOG_DIR}/node${i}_python.log" 2>&1 &
     PIDS[$i]=$!
     echo "  -> Started Python/IP setup for node${i} (PID ${PIDS[$i]}, log: ${LOG_DIR}/node${i}_python.log)"
+    i=$((i + 1))
 done
 
 PYTHON_FAILED=0
-for i in 0 1 2 3; do
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
     if wait "${PIDS[$i]}"; then
         CUDA_LINE=$(grep "CUDA OK:" "${LOG_DIR}/node${i}_python.log" | tail -n 1)
         echo "  [OK]   node${i}: ${CUDA_LINE}"
@@ -375,6 +413,7 @@ for i in 0 1 2 3; do
         echo "  [FAIL] node${i} Phase 3 failed. See ${LOG_DIR}/node${i}_python.log" >&2
         PYTHON_FAILED=1
     fi
+    i=$((i + 1))
 done
 
 if [ "$PYTHON_FAILED" -ne 0 ]; then
@@ -383,6 +422,6 @@ fi
 
 echo ""
 echo "=============================================================================="
-echo " Setup Complete! All 5 nodes are ready."
+echo " Setup Complete! All ${TOTAL_NODES} nodes (optical-switch + node0..node${LAST_WORKER}) are ready."
 echo " Next step: run verify_cluster.sh to verify optical circuit switching & GPUs."
 echo "=============================================================================="

@@ -232,7 +232,28 @@ Once `setup_cluster.sh` and `verify_cluster.sh` pass, you can run a real **2-Pre
        --stop-workers
    ```
 
-3. **Outputs:** Automatically downloaded to `results_cloudlab/<timestamp>/` (`summary_comparison.md`, `summary_comparison.csv`, and per-request `requests_<mode>_<reconfig>ms.csv`).
+3. **Running 4P+4D and Asymmetric Ratios (`2P+4D`, `4P+2D`) on an 8-Worker (9-Node) Cluster:**
+   * When instantiating [`optical_profile.py`](./optical_profile.py) on CloudLab, set `num_workers = 8` (1 `c220g5` switch + 8 `c240g5` GPU workers) and list `NODE0_HOST`–`NODE7_HOST` in `CloudLabScripts/cluster_hosts.env`.
+   * Run `setup_cluster.sh` and `verify_cluster.sh` once; then run any symmetric or asymmetric `P+D` ratio on the same booted cluster via `--topology <PxD>` (or `--num-prefill P --num-decode D`):
+   ```bash
+   # Single topology run (e.g., 4P+4D, 2P+4D, 4P+2D, or 2P+2D)
+   bash CloudLabScripts/run_disagg_benchmark.sh \
+       --env CloudLabScripts/cluster_hosts.env \
+       --topology 4x4 \
+       --model Qwen/Qwen2.5-3B-Instruct \
+       --num-requests 300 --min-new-tokens 4 --max-new-tokens 8 \
+       --reconfig-ms-list 1,5,10,20,50,100
+
+   # Or run an entire multi-topology suite (4P+4D, 2P+4D, 4P+2D) back-to-back
+   bash CloudLabScripts/run_topology_suite.sh \
+       --env CloudLabScripts/cluster_hosts.env \
+       --topologies 4x4,2x4,4x2 \
+       --model Qwen/Qwen2.5-3B-Instruct \
+       --num-requests 300 --min-new-tokens 4 --max-new-tokens 8 \
+       --reconfig-ms-list 1,5,10,20,50,100
+   ```
+
+4. **Outputs:** Automatically downloaded to `results_cloudlab/<timestamp>_<P>P<D>D/` (`summary_comparison.md`, `summary_comparison.csv`, and per-request `requests_<mode>_<reconfig>ms.csv`).
 
 ---
 

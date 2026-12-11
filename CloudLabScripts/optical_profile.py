@@ -1,14 +1,15 @@
 """
-CloudLab Profile: 4-Node GPU/CPU Cluster + Emulated Layer-1 Optical Circuit Switch (OCS)
+CloudLab Profile: N-Node GPU/CPU Cluster + Emulated Layer-1 Optical Circuit Switch (OCS)
 
 Topology:
-  4 Worker Nodes (node0, node1, node2, node3) connected via 4 dedicated
-  point-to-point links to a central 5th node (optical-switch).
+  N Worker Nodes (node0 .. node{N-1}, default 4 for 2P+2D, or 8 for 4P+4D / 2P+4D / 4P+2D)
+  connected via N dedicated point-to-point links to a central node (optical-switch).
 
 How to use in CloudLab:
-  1. Go to Experiments -> Create Experiment Profile
-  2. Click "Edit Source" (or upload this file) and paste the contents.
-  3. Save and click "Instantiate".
+  1. Go to Experiments -> Create Experiment Profile (or Edit Source on existing profile)
+  2. Paste the contents of this file.
+  3. Save and click "Instantiate", then choose `num_workers` (e.g., 4 or 8),
+     `worker_hw_type` (e.g., c240g5), and `switch_hw_type` (e.g., c220g5).
 
 NOTE: CloudLab's geni-lib sandbox runs an older Python interpreter, so this
 file intentionally avoids f-strings and other Python 3.6+ only syntax.
@@ -21,16 +22,22 @@ request = portal.context.makeRequestRSpec()
 
 # Profile Parameters
 portal.context.defineParameter(
+    "num_workers",
+    "Number of Worker / GPU Nodes (4 for 2P+2D, 6 for 2P+4D/4P+2D, 8 for 4P+4D)",
+    portal.ParameterType.INTEGER,
+    4
+)
+portal.context.defineParameter(
     "worker_hw_type",
-    "Worker / GPU Node Hardware Type (e.g., m510, xl170, c240g5, r7525)",
+    "Worker / GPU Node Hardware Type (e.g., c240g5, m510, xl170, d7525)",
     portal.ParameterType.STRING,
-    "m510"
+    "c240g5"
 )
 portal.context.defineParameter(
     "switch_hw_type",
-    "Optical Switch Emulator Node Hardware Type",
+    "Optical Switch Emulator Node Hardware Type (e.g., c220g5, m510)",
     portal.ParameterType.STRING,
-    "m510"
+    "c220g5"
 )
 portal.context.defineParameter(
     "os_image",
@@ -41,25 +48,21 @@ portal.context.defineParameter(
 
 params = portal.context.bindParameters()
 
-# 1. Create the Central Optical Switch Emulator Node (5th Node)
+if params.num_workers < 2 or params.num_workers > 32:
+    portal.context.reportError(
+        portal.ParameterError("num_workers must be between 2 and 32", ["num_workers"])
+    )
+
+# 1. Create the Central Optical Switch Emulator Node
 ocs_node = request.RawPC("optical-switch")
 if params.switch_hw_type:
     ocs_node.hardware_type = params.switch_hw_type
 ocs_node.disk_image = params.os_image
 
-# /etc/hosts entries added on every worker
-HOSTS_LINES = (
-    "10.10.1.1 ocs-node0\\n"
-    "10.10.1.2 ocs-node1\\n"
-    "10.10.1.3 ocs-node2\\n"
-    "10.10.1.4 ocs-node3\\n"
-    "10.10.1.254 optical-switch-ocs\\n"
-)
+NUM_NODES = int(params.num_workers)
 
-# 2. Create 4 Worker / GPU Nodes (node0 .. node3), each with a dedicated
-#    point-to-point physical link to its own port on optical-switch.
-NUM_NODES = 4
-
+# 2. Create NUM_NODES Worker / GPU Nodes (node0 .. node{NUM_NODES-1}), each with
+#    a dedicated point-to-point link to its own port on optical-switch.
 for i in range(NUM_NODES):
     subnet = i + 1
     worker = request.RawPC("node%d" % i)
@@ -75,9 +78,9 @@ for i in range(NUM_NODES):
     sw_iface = ocs_node.addInterface("sw-port%d" % i)
     sw_iface.addAddress(rspec.IPv4Address("192.168.%d.1" % subnet, "255.255.255.0"))
 
-    # Point-to-point link between worker i and switch port i
-    # Enable VLAN tagging & link multiplexing so all 4 links can share a single
-    # physical experiment NIC port (e.g., on m510 nodes which only have 1 port).
+    # Point-to-point link between worker i and switch port i.
+    # Enable VLAN tagging & link multiplexing so all N links can share a single
+    # physical experiment NIC port on optical-switch.
     link = request.Link("fiber%d" % i)
     link.link_multiplexing = True
     link.vlan_tagging = True

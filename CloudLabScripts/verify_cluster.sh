@@ -1,21 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# CloudLab 5-Node GPU + Optical Circuit Switch (OCS) Verification Script
+# CloudLab N-Node GPU + Optical Circuit Switch (OCS) Verification Script
+#
+# Supports 4 workers (5-node 2P+2D), 8 workers (9-node 4P+4D / 2P+4D / 4P+2D),
+# or any even N-worker star topology (`NODE0_HOST..NODE{N-1}_HOST`).
 #
 # Compatibility: Bash 3.2+ (macOS default bash & Linux).
 #
 # Usage (run from the repository root on your local laptop):
-#   Option A — Positional SSH targets in exact <username>@<hostname> format:
-#     bash CloudLabScripts/verify_cluster.sh \
-#       <switch_user@host> <node0_user@host> <node1_user@host> <node2_user@host> <node3_user@host>
-#
-#   Option B — Load hosts from an env file (see CloudLabScripts/cluster_hosts.env.example):
-#     bash CloudLabScripts/verify_cluster.sh --env CloudLabScripts/cluster_hosts.env
-#
-# Optional flags:
-#   --reconfig-ms <float>   Mirror switching delay in ms during circuit test (default: 20.0)
-#   --final-state <A|B|C>   Optical state left active when script exits (default: B)
-#   -h, --help              Show this help message
+#   bash CloudLabScripts/verify_cluster.sh --env CloudLabScripts/cluster_hosts.env
+#   bash CloudLabScripts/verify_cluster.sh <switch_user@host> <node0_user@host> ... <node{N-1}_user@host>
 # ==============================================================================
 
 set -u
@@ -28,10 +22,6 @@ ENV_FILE=""
 POSITIONAL=()
 
 SWITCH_HOST="${SWITCH_HOST:-}"
-NODE0_HOST="${NODE0_HOST:-}"
-NODE1_HOST="${NODE1_HOST:-}"
-NODE2_HOST="${NODE2_HOST:-}"
-NODE3_HOST="${NODE3_HOST:-}"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -39,15 +29,11 @@ FAIL_COUNT=0
 print_usage() {
     cat <<'EOF'
 Usage (run from the repository root):
-  bash CloudLabScripts/verify_cluster.sh [options] <switch_user@host> <node0_user@host> <node1_user@host> <node2_user@host> <node3_user@host>
   bash CloudLabScripts/verify_cluster.sh [options] --env CloudLabScripts/cluster_hosts.env
-
-Required SSH target format:
-  Every host must be provided as <username>@<hostname>, found in the
-  "SSH command" column of your CloudLab experiment's "List View" tab.
+  bash CloudLabScripts/verify_cluster.sh [options] <switch_user@host> <node0_user@host> ... <node{N-1}_user@host>
 
 Options:
-  --env <file>            Source SWITCH_HOST and NODE0_HOST..NODE3_HOST from <file>
+  --env <file>            Source SWITCH_HOST and NODE0_HOST..NODE{N-1}_HOST from <file>
   --reconfig-ms <float>   Reconfiguration delay in ms for State A/B/C tests (default: 20.0)
   --final-state <A|B|C>   Optical state left active after verification (default: B)
   -h, --help              Show this help message
@@ -80,9 +66,10 @@ record_fail() {
 
 set_switch_state() {
     local state="$1"
+    local nports="$2"
     if ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" \
-        "python3 ~/optical_controller.py --state ${state} --reconfig-ms ${RECONFIG_MS}" </dev/null >/dev/null 2>&1; then
-        record_pass "optical-switch switched to State ${state} (reconfig=${RECONFIG_MS}ms)"
+        "python3 ~/optical_controller.py --state ${state} --num-ports ${nports} --reconfig-ms ${RECONFIG_MS}" </dev/null >/dev/null 2>&1; then
+        record_pass "optical-switch switched to State ${state} (${nports} ports, reconfig=${RECONFIG_MS}ms)"
         return 0
     else
         record_fail "optical-switch failed switching to State ${state}"
@@ -169,6 +156,7 @@ case "$FINAL_STATE" in
         ;;
 esac
 
+WORKER_HOSTS=()
 if [ -n "$ENV_FILE" ]; then
     if [ ! -f "$ENV_FILE" ]; then
         echo "ERROR: Env file not found: $ENV_FILE" >&2
@@ -180,39 +168,58 @@ if [ -n "$ENV_FILE" ]; then
     fi
     # shellcheck disable=SC1090
     . "$ENV_FILE"
+
+    idx=0
+    while [ "$idx" -lt 32 ]; do
+        eval "nh=\${NODE${idx}_HOST:-}"
+        if [ -z "$nh" ]; then
+            break
+        fi
+        WORKER_HOSTS[$idx]="$nh"
+        idx=$((idx + 1))
+    done
 else
-    if [ "${#POSITIONAL[@]}" -ne 5 ]; then
-        echo "ERROR: Expected 5 positional <username>@<hostname> arguments (got ${#POSITIONAL[@]})." >&2
+    if [ "${#POSITIONAL[@]}" -lt 5 ]; then
+        echo "ERROR: Expected <switch> plus at least 4 worker <username>@<hostname> arguments (got ${#POSITIONAL[@]})." >&2
         echo "" >&2
         print_usage >&2
         exit 1
     fi
     SWITCH_HOST="${POSITIONAL[0]}"
-    NODE0_HOST="${POSITIONAL[1]}"
-    NODE1_HOST="${POSITIONAL[2]}"
-    NODE2_HOST="${POSITIONAL[3]}"
-    NODE3_HOST="${POSITIONAL[4]}"
+    idx=1
+    while [ "$idx" -lt "${#POSITIONAL[@]}" ]; do
+        WORKER_HOSTS[$((idx - 1))]="${POSITIONAL[$idx]}"
+        idx=$((idx + 1))
+    done
+fi
+
+NUM_WORKERS="${#WORKER_HOSTS[@]}"
+if [ "$NUM_WORKERS" -lt 4 ]; then
+    echo "ERROR: verify_cluster.sh requires at least 4 worker hosts (got ${NUM_WORKERS})." >&2
+    exit 1
 fi
 
 VALIDATION_FAILED=0
 validate_target "optical-switch" "$SWITCH_HOST" || VALIDATION_FAILED=1
-validate_target "node0" "$NODE0_HOST" || VALIDATION_FAILED=1
-validate_target "node1" "$NODE1_HOST" || VALIDATION_FAILED=1
-validate_target "node2" "$NODE2_HOST" || VALIDATION_FAILED=1
-validate_target "node3" "$NODE3_HOST" || VALIDATION_FAILED=1
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
+    validate_target "node${i}" "${WORKER_HOSTS[$i]}" || VALIDATION_FAILED=1
+    i=$((i + 1))
+done
 if [ "$VALIDATION_FAILED" -ne 0 ]; then
     echo "" >&2
     print_usage >&2
     exit 1
 fi
 
-WORKER_HOSTS=("$NODE0_HOST" "$NODE1_HOST" "$NODE2_HOST" "$NODE3_HOST")
+LAST_WORKER=$((NUM_WORKERS - 1))
+HALF=$((NUM_WORKERS / 2))
 
 # ==============================================================================
 # SECTION 1: optical-switch Health
 # ==============================================================================
 echo "=============================================================================="
-echo " SECTION 1: optical-switch Health (${SWITCH_HOST})"
+echo " SECTION 1: optical-switch Health (${SWITCH_HOST}, expecting ${NUM_WORKERS} ports)"
 echo "=============================================================================="
 
 if ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" "true" </dev/null 2>/dev/null; then
@@ -228,10 +235,10 @@ if ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" "true" </dev/null 2>/dev/null; then
 
     if ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" "sudo ovs-vsctl br-exists br-ocs" </dev/null 2>/dev/null; then
         PORT_COUNT=$(ssh "${SSH_OPTS[@]}" "$SWITCH_HOST" "sudo ovs-vsctl list-ports br-ocs | wc -l" </dev/null 2>/dev/null | tr -d '[:space:]')
-        if [ "$PORT_COUNT" = "4" ]; then
-            record_pass "OVS bridge br-ocs exists with 4 optical ports"
+        if [ "$PORT_COUNT" = "${NUM_WORKERS}" ]; then
+            record_pass "OVS bridge br-ocs exists with ${NUM_WORKERS} optical ports"
         else
-            record_fail "OVS bridge br-ocs has ${PORT_COUNT:-0} ports (expected 4)"
+            record_fail "OVS bridge br-ocs has ${PORT_COUNT:-0} ports (expected ${NUM_WORKERS})"
         fi
     else
         record_fail "OVS bridge br-ocs does not exist"
@@ -248,27 +255,29 @@ fi
 echo ""
 
 # ==============================================================================
-# SECTION 2: Worker Nodes (node0..node3) Network, GPU & PyTorch
+# SECTION 2: Worker Nodes (node0..node{N-1}) Network, GPU & PyTorch
 # ==============================================================================
 echo "=============================================================================="
-echo " SECTION 2: Worker Nodes (node0..node3) Network, GPU & PyTorch"
+echo " SECTION 2: Worker Nodes (node0..node${LAST_WORKER}) Network, GPU & PyTorch"
 echo "=============================================================================="
 
-for i in 0 1 2 3; do
+i=0
+while [ "$i" -lt "$NUM_WORKERS" ]; do
     host="${WORKER_HOSTS[$i]}"
     expected_ip="10.10.1.$((i + 1))"
 
     if ! ssh "${SSH_OPTS[@]}" "$host" "true" </dev/null 2>/dev/null; then
         record_fail "node${i} (${host}) unreachable over SSH"
+        i=$((i + 1))
         continue
     fi
 
     VLAN_LINE=$(ssh "${SSH_OPTS[@]}" "$host" \
         "ip -4 -br addr show | grep '${expected_ip}/24'" </dev/null 2>/dev/null || true)
-    if [ -n "$VLAN_LINE" ] && printf '%s\n' "$VLAN_LINE" | grep -q "UP" && printf '%s\n' "$VLAN_LINE" | grep -q "vlan"; then
+    if [ -n "$VLAN_LINE" ] && printf '%s\n' "$VLAN_LINE" | grep -q "UP"; then
         record_pass "node${i} optical IP ${expected_ip}/24 UP (${VLAN_LINE})"
     else
-        record_fail "node${i} missing UP VLAN interface with ${expected_ip}/24"
+        record_fail "node${i} missing UP interface with ${expected_ip}/24"
     fi
 
     SMI_OUT=$(ssh "${SSH_OPTS[@]}" "$host" \
@@ -286,6 +295,7 @@ for i in 0 1 2 3; do
     else
         record_fail "node${i} PyTorch CUDA matmul or transformers import failed"
     fi
+    i=$((i + 1))
 done
 echo ""
 
@@ -296,30 +306,48 @@ echo "==========================================================================
 echo " SECTION 3: Live Optical Circuit Switching Tests (reconfig=${RECONFIG_MS}ms)"
 echo "=============================================================================="
 
-echo "--- Testing State A (node0<->node1, node2<->node3) ---"
-if set_switch_state "A"; then
-    assert_ping_pass "$NODE0_HOST" "node0" "10.10.1.2" "node1"
-    assert_ping_blocked "$NODE0_HOST" "node0" "10.10.1.3" "node2"
-    assert_ping_pass "$NODE2_HOST" "node2" "10.10.1.4" "node3"
+echo "--- Testing State A (adjacent pairs: node0<->node1, node2<->node3, ...) ---"
+if set_switch_state "A" "$NUM_WORKERS"; then
+    assert_ping_pass "${WORKER_HOSTS[0]}" "node0" "10.10.1.2" "node1"
+    assert_ping_blocked "${WORKER_HOSTS[0]}" "node0" "10.10.1.3" "node2"
+    assert_ping_pass "${WORKER_HOSTS[2]}" "node2" "10.10.1.4" "node3"
+    if [ "$NUM_WORKERS" -ge 8 ]; then
+        assert_ping_pass "${WORKER_HOSTS[4]}" "node4" "10.10.1.6" "node5"
+        assert_ping_pass "${WORKER_HOSTS[6]}" "node6" "10.10.1.8" "node7"
+    fi
 fi
 
-echo "--- Testing State B (node0<->node2, node1<->node3) ---"
-if set_switch_state "B"; then
-    assert_ping_pass "$NODE0_HOST" "node0" "10.10.1.3" "node2"
-    assert_ping_blocked "$NODE0_HOST" "node0" "10.10.1.2" "node1"
-    assert_ping_pass "$NODE1_HOST" "node1" "10.10.1.4" "node3"
+B_PEER0="$HALF"
+B_PEER0_IP="10.10.1.$((B_PEER0 + 1))"
+B_PEER1="$((HALF + 1))"
+B_PEER1_IP="10.10.1.$((B_PEER1 + 1))"
+echo "--- Testing State B (parallel P<->D: node0<->node${B_PEER0}, node1<->node${B_PEER1}, ...) ---"
+if set_switch_state "B" "$NUM_WORKERS"; then
+    assert_ping_pass "${WORKER_HOSTS[0]}" "node0" "$B_PEER0_IP" "node${B_PEER0}"
+    assert_ping_blocked "${WORKER_HOSTS[0]}" "node0" "10.10.1.2" "node1"
+    assert_ping_pass "${WORKER_HOSTS[1]}" "node1" "$B_PEER1_IP" "node${B_PEER1}"
+    if [ "$NUM_WORKERS" -ge 8 ]; then
+        assert_ping_pass "${WORKER_HOSTS[2]}" "node2" "10.10.1.7" "node6"
+        assert_ping_pass "${WORKER_HOSTS[3]}" "node3" "10.10.1.8" "node7"
+        assert_ping_blocked "${WORKER_HOSTS[2]}" "node2" "10.10.1.8" "node7"
+    fi
 fi
 
-echo "--- Testing State C (node0<->node3, node1<->node2) ---"
-if set_switch_state "C"; then
-    assert_ping_pass "$NODE0_HOST" "node0" "10.10.1.4" "node3"
-    assert_ping_blocked "$NODE0_HOST" "node0" "10.10.1.3" "node2"
-    assert_ping_pass "$NODE1_HOST" "node1" "10.10.1.3" "node2"
+C_PEER0="$((HALF + 1))"
+C_PEER0_IP="10.10.1.$((C_PEER0 + 1))"
+C_PEER_LAST="$HALF"
+C_PEER_LAST_IP="10.10.1.$((C_PEER_LAST + 1))"
+LAST_PREFILL="$((HALF - 1))"
+echo "--- Testing State C (shifted P<->D: node0<->node${C_PEER0}, ..., node${LAST_PREFILL}<->node${C_PEER_LAST}) ---"
+if set_switch_state "C" "$NUM_WORKERS"; then
+    assert_ping_pass "${WORKER_HOSTS[0]}" "node0" "$C_PEER0_IP" "node${C_PEER0}"
+    assert_ping_blocked "${WORKER_HOSTS[0]}" "node0" "$B_PEER0_IP" "node${B_PEER0}"
+    assert_ping_pass "${WORKER_HOSTS[$LAST_PREFILL]}" "node${LAST_PREFILL}" "$C_PEER_LAST_IP" "node${C_PEER_LAST}"
 fi
 
 if [ "$FINAL_STATE" != "C" ]; then
     echo "--- Setting final switch state to ${FINAL_STATE} ---"
-    set_switch_state "$FINAL_STATE"
+    set_switch_state "$FINAL_STATE" "$NUM_WORKERS"
 fi
 
 echo ""

@@ -158,3 +158,34 @@ The real-hardware CloudLab profile, emulated Layer-1 Optical Circuit Switch
 2-Prefill + 2-Decode (`node0, node1` prefill; `node2, node3` decode) LLM
 inference benchmark (`ocs_naive` vs. `ocs_smart` vs. `eps`) live under
 [CloudLabScripts/](./CloudLabScripts/README.md).
+
+
+1. In CloudLab, create a profile from `CloudLabScripts/optical_profile.py` and instantiate it at Wisconsin. Select four `c240g5` workers for P100 GPUs and a `c220g5` switch host to match the reported setup, subject to availability. The switch host runs Open vSwitch. Wait for all five nodes to become ready and confirm SSH access using your CloudLab account.
+2. On the machine from which you will manage the reservation, open the code checkout and copy the host template.
+
+   ```sh
+   cp CloudLabScripts/cluster_hosts.env.example CloudLabScripts/cluster_hosts.env
+   ```
+
+   Fill in all five SSH destinations from the experiment's List View. Use the actual hostnames for the switch and nodes 0 through 3.
+
+3. Install the controller, workers, drivers and model runtime on the reserved hosts. Verify the GPU and forwarding checks before starting inference.
+
+   ```sh
+   bash CloudLabScripts/setup_cluster.sh --env CloudLabScripts/cluster_hosts.env
+   bash CloudLabScripts/verify_cluster.sh --env CloudLabScripts/cluster_hosts.env
+   ```
+
+4. Run the 300-request short-output workload for the 1.5B model from the same machine.
+
+   ```sh
+   bash CloudLabScripts/run_disagg_benchmark.sh \
+     --env CloudLabScripts/cluster_hosts.env \
+     --model Qwen/Qwen2.5-1.5B-Instruct \
+     --reconfig-ms-list 1,5,10,20,50,100 \
+     --num-requests 300 \
+     --min-prompt-tokens 512 --max-prompt-tokens 1024 \
+     --min-new-tokens 4 --max-new-tokens 8
+   ```
+
+5. Open the new timestamped directory in `results_cloudlab/`. Compare `requests_ocs_naive_100ms.csv`, `requests_ocs_smart_100ms.csv`, and `requests_eps_0ms.csv`. The corresponding archived 1.5B run is in `results_cloudlab/20261127_132712/`. The appendix maps the remaining runs to their settings. Access and provisioning details are in the [CloudLab README](https://github.com/wlars-dot/CSE583_OpticalSwitchesForDissagregatedInference/blob/c2c7a6cba57f4e460632c7c579d64524b6732868/CloudLabScripts/README.md).

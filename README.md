@@ -151,23 +151,21 @@ The full sweeps (`experiments/sweep.py`) and their aggregated tables are
 described in [`LLMServingSim/experiments/README.md`](./LLMServingSim/experiments/README.md).
 The cross-run tables and plots are in `LLMServingSim/experiments/out/`.
 
-## CloudLab Hardware Testbed & 2P+2D Disaggregated Inference
+## CloudLab Hardware Testbed & Disaggregated P/D Inference (`2P+2D`, `4P+4D`, `2P+4D`, `4P+2D`)
 
 The real-hardware CloudLab profile, emulated Layer-1 Optical Circuit Switch
 (`optical_controller.py`), cluster setup/verification scripts, and the
-2-Prefill + 2-Decode (`node0, node1` prefill; `node2, node3` decode) LLM
-inference benchmark (`ocs_naive` vs. `ocs_smart` vs. `eps`) live under
-[CloudLabScripts/](./CloudLabScripts/README.md).
+`P`-Prefill + `D`-Decode LLM inference benchmark (`ocs_naive` vs. `ocs_smart`
+vs. `eps`) live under [CloudLabScripts/](./CloudLabScripts/README.md).
 
-
-1. In CloudLab, create a profile from `CloudLabScripts/optical_profile.py` and instantiate it at Wisconsin. Select four `c240g5` workers for P100 GPUs and a `c220g5` switch host to match the reported setup, subject to availability. The switch host runs Open vSwitch. Wait for all five nodes to become ready and confirm SSH access using your CloudLab account.
+1. In CloudLab, create a profile from `CloudLabScripts/optical_profile.py` and instantiate it at Wisconsin. Set `num_workers` to `4` (for a 5-node `2P+2D` cluster) or `8` (for a 9-node cluster supporting `4P+4D`, `2P+4D`, `4P+2D`, and `2P+2D`), with `c240g5` workers for P100 GPUs and a `c220g5` switch host running Open vSwitch. Wait for all nodes to become ready and confirm SSH access using your CloudLab account.
 2. On the machine from which you will manage the reservation, open the code checkout and copy the host template.
 
    ```sh
    cp CloudLabScripts/cluster_hosts.env.example CloudLabScripts/cluster_hosts.env
    ```
 
-   Fill in all five SSH destinations from the experiment's List View. Use the actual hostnames for the switch and nodes 0 through 3.
+   Fill in the SSH destinations from the experiment's List View (`SWITCH_HOST` and `NODE0_HOST`–`NODE3_HOST` for 5-node clusters, or `NODE0_HOST`–`NODE7_HOST` for 9-node clusters).
 
 3. Install the controller, workers, drivers and model runtime on the reserved hosts. Verify the GPU and forwarding checks before starting inference.
 
@@ -176,7 +174,7 @@ inference benchmark (`ocs_naive` vs. `ocs_smart` vs. `eps`) live under
    bash CloudLabScripts/verify_cluster.sh --env CloudLabScripts/cluster_hosts.env
    ```
 
-4. Run the 300-request short-output workload for the 1.5B model from the same machine.
+4. Run the 300-request short-output workload (e.g., for the 1.5B model on `2P+2D`, or pass `--topology 4x4`, `4x2`, or `2x4` on an 8-worker cluster; use `CloudLabScripts/run_topology_suite.sh` to sweep multiple topologies back-to-back).
 
    ```sh
    bash CloudLabScripts/run_disagg_benchmark.sh \
@@ -188,4 +186,17 @@ inference benchmark (`ocs_naive` vs. `ocs_smart` vs. `eps`) live under
      --min-new-tokens 4 --max-new-tokens 8
    ```
 
-5. Open the new timestamped directory in `results_cloudlab/`. Compare `requests_ocs_naive_100ms.csv`, `requests_ocs_smart_100ms.csv`, and `requests_eps_0ms.csv`. The corresponding archived 1.5B run is in `results_cloudlab/20261127_132712/`. The appendix maps the remaining runs to their settings. Access and provisioning details are in the [CloudLab README](https://github.com/wlars-dot/CSE583_OpticalSwitchesForDissagregatedInference/blob/c2c7a6cba57f4e460632c7c579d64524b6732868/CloudLabScripts/README.md).
+5. Open the new timestamped directory in `results_cloudlab/`. Compare `requests_ocs_naive_100ms.csv`, `requests_ocs_smart_100ms.csv`, and `requests_eps_0ms.csv`. The corresponding archived 1.5B run is in `results_cloudlab/20261127_132712/`. Full provisioning and multi-topology details are in [CloudLabScripts/README.md](./CloudLabScripts/README.md).
+
+### Archived CloudLab Benchmark Runs (`results_cloudlab/`)
+
+| Topology | Model | Workload | Reconfig Sweep | Result Folder(s) |
+|---|---|---|---|---|
+| `2P+2D` | `Qwen/Qwen2.5-3B-Instruct` | 20 reqs (`16–48` out) | `1–100 ms` | `20261127_114549`, `20261127_115910` |
+| `2P+2D` | `Qwen/Qwen2.5-3B-Instruct` | 50 / 100 / 300 reqs (`4–8` out) | `1–100 ms` | `20261127_120914` (50), `20261127_121401` (100), `20261127_122324` + `20261127_130157` (300) |
+| `2P+2D` | `Qwen/Qwen2.5-1.5B-Instruct` | 20 / 50 / 100 / 300 reqs | `1–100 ms` | `20261127_131529` (20), `20261127_131930` (50), `20261127_132211` (100), `20261127_132712` (300) |
+| `4P+4D` | `Qwen/Qwen2.5-3B-Instruct` | 300 reqs (`4–8` out, `tol=2`) | `50 ms` | `20261211_083107_4P4D` |
+| `4P+2D` | `Qwen/Qwen2.5-3B-Instruct` | 300 reqs (`4–8` out, `tol=2`) | `50 ms` | `20261211_083527_4P2D` |
+| `2P+4D` | `Qwen/Qwen2.5-3B-Instruct` | 200 reqs (`16–48` out, `tol=2` & `tol=0`) | `50 ms` | `20261211_084055_2P4D` (`tol=2`), `20261211_085409_2P4D` (`tol=0`) |
+
+Results figures (`.png` + `.pdf`, generated via `python3 CloudLabScripts/plot_poster_figures.py`) and the merged 3B 300-request summary table are stored in [`results_cloudlab/poster_figures/`](./results_cloudlab/poster_figures/).

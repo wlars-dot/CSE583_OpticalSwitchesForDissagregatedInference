@@ -1,8 +1,8 @@
-# CloudLab 4-Node Switch & Optical Circuit Switch (OCS) Emulation Kit
+# CloudLab GPU Cluster & Optical Circuit Switch (OCS) Emulation Kit
 
 This directory contains scripts, CloudLab profiles, and documentation for:
-1. **Starting and verifying a 4-node switch experiment on CloudLab** (obtaining control & switch LAN IP addresses, verifying L2 switch forwarding, and comparing CPU vs. GPU nodes).
-2. **Emulating a Layer-1 Optical Circuit Switch (OCS)** on CloudLab for disaggregated inference and distributed ML workloads.
+1. **Starting and verifying a basic 4-node switch experiment on CloudLab** (obtaining control & switch LAN IP addresses, verifying L2 switch forwarding, and comparing CPU vs. GPU nodes).
+2. **Emulating an `N`-port Layer-1 Optical Circuit Switch (OCS)** on CloudLab (5-node `2P+2D` or 9-node `4P+4D` / `2P+4D` / `4P+2D`) and running real PyTorch disaggregated Prefill/Decode LLM inference benchmarks (`ocs_smart` / **OdisCS** vs. `ocs_naive` / **Greedy** vs. `eps`).
 3. **Reference papers and open-source repositories** for reconfigurable optical data center networks.
 
 ---
@@ -10,31 +10,35 @@ This directory contains scripts, CloudLab profiles, and documentation for:
 ## Files Included
 
 * **[`check_cloudlab.sh`](./check_cloudlab.sh)**
-  * Automated discovery and connectivity script for 4-node CloudLab experiments (`pytorch-cluster` or `small-lan`).
+  * Automated discovery and connectivity script for basic 4-node CloudLab experiments (`pytorch-cluster` or `small-lan`).
   * Discovers all node LAN IPs from `/etc/hosts`, tests node-to-node switch RTT via `ping`, prints the Layer-2 switch ARP/MAC forwarding table (`ip -4 neigh show`), and inventories each node's CPU/GPU hardware.
-* **[`setup_cluster.sh`](./setup_cluster.sh)**
-  * Automated setup script (run from your laptop; Bash 3.2+ / macOS compatible) for the 5-node CloudLab GPU + Optical Switch topology.
-  * Deploys and initializes `optical_controller.py` on `optical-switch`, installs `nvidia-driver-535-server` (and reboots if needed) on `node0`–`node3`, configures `10.10.1.1`–`10.10.1.4` + `/etc/hosts`, and installs Pascal (`sm_60`) compatible `torch==2.5.1` (`cu121`) + `transformers`.
-* **[`verify_cluster.sh`](./verify_cluster.sh)**
-  * Automated end-to-end verification script (run from your laptop; Bash 3.2+ / macOS compatible) checking `optical-switch` health, worker optical IPs, `nvidia-smi`, PyTorch CUDA matmul, and live optical circuit switching across States A, B, and C.
-* **[`cluster_hosts.env.example`](./cluster_hosts.env.example)**
-  * Template for saving your 5 CloudLab `<username>@<hostname>` targets from **List View** so you can run `setup_cluster.sh` and `verify_cluster.sh` with `--env cluster_hosts.env`.
 * **[`optical_profile.py`](./optical_profile.py)**
-  * Custom CloudLab `geni-lib` profile that provisions **5 bare-metal nodes** in a star topology:
-    * **4 Worker/GPU Nodes** (`node0`–`node3`, given optical circuit IPs `10.10.1.1`–`10.10.1.4`)
-    * **1 Central Optical Switch Node** (`optical-switch`, with 4 dedicated point-to-point fiber links and its own IP `10.10.1.254`)
+  * Custom CloudLab `geni-lib` profile (Python 2.7-compatible) that provisions **`N + 1` bare-metal nodes** in a star topology controlled by the `num_workers` parameter (default `4` for 5-node `2P+2D`; set `8` for 9-node `4P+4D` / `2P+4D` / `4P+2D`):
+    * **`N` Worker/GPU Nodes** (`node0`–`node{N-1}`, default `c240g5`, given optical circuit IPs `10.10.1.1`–`10.10.1.N`)
+    * **1 Central Optical Switch Node** (`optical-switch`, default `c220g5`, with `N` dedicated VLAN-multiplexed point-to-point fiber links and bridge IP `10.10.1.254`)
 * **[`optical_controller.py`](./optical_controller.py)**
-  * Runs on the `optical-switch` node to emulate physical optical cross-connects using Open vSwitch (`br-ocs`):
-    * Enforces exclusive 1-to-1 port permutation matchings (`A`, `B`, `C`, or custom pairs) or all-to-all EPS mode (`--eps`).
-    * Emulates physical MEMS mirror reconfiguration blackout delay ($T_{\text{reconfig}}$, default `5.0 ms`).
-    * Supports **On-Demand CLI/HTTP switching** (*TopoOpt*-style) and **Cyclic Rotor Switching** (*RotorNet*-style).
+  * Runs on `optical-switch` to emulate physical 3D-MEMS optical cross-connects using Open vSwitch (`br-ocs`):
+    * Auto-discovers all `N` attached optical ports (`--init`) and enforces exclusive 1-to-1 port permutation matchings (`A`, `B`, `C`, or custom pairs) or all-to-all EPS mode (`--eps`).
+    * Supports **surgical per-circuit updates** (`apply_circuit_delta`) that clear and reprogram only the ports whose mirrors move—preserving uninterrupted line-rate job isolation on all other active circuits.
+    * Emulates physical MEMS mirror reconfiguration blackout delay ($T_{\text{reconfig}}$, configurable in ms) and supports CLI, HTTP (`--serve`), and cyclic `--rotor` switching.
+* **[`cluster_hosts.env.example`](./cluster_hosts.env.example)**
+  * Template for saving your CloudLab `<username>@<hostname>` SSH targets from **List View** (`SWITCH_HOST` plus `NODE0_HOST`–`NODE3_HOST` for 5-node clusters, or `NODE0_HOST`–`NODE7_HOST` for 9-node clusters).
+* **[`setup_cluster.sh`](./setup_cluster.sh)**
+  * Automated setup script (run from the repository root; Bash 3.2+ / macOS compatible) for any `N`-worker CloudLab GPU + Optical Switch cluster.
+  * Deploys and initializes `optical_controller.py` (`N` ports) on `optical-switch`, installs `nvidia-driver-535-server` (and reboots if needed) in parallel across `node0`–`node{N-1}`, configures `10.10.1.1`–`10.10.1.N` + `/etc/hosts`, and installs Pascal (`sm_60`) compatible `torch==2.5.1+cu121` + `transformers==4.48.3`.
+* **[`verify_cluster.sh`](./verify_cluster.sh)**
+  * Automated end-to-end verification script (Bash 3.2+ / macOS compatible) checking `optical-switch` `N`-port bridge health, worker optical IPs, `nvidia-smi`, PyTorch CUDA matmul, and live optical circuit switching across States A, B, and C.
 * **[`run_disagg_benchmark.sh`](./run_disagg_benchmark.sh)**
-  * Automated benchmark runner (run from the repository root) for **2-Prefill + 2-Decode** disaggregated LLM inference over the emulated OCS (`ocs_naive`, `ocs_smart`, and `eps`), defaulting to `Qwen/Qwen2.5-3B-Instruct` (overridable via `--model`).
+  * Automated benchmark runner (run from the repository root) for **`P`-Prefill + `D`-Decode** disaggregated LLM inference over the emulated OCS (`--topology 2x2`, `4x4`, `2x4`, `4x2`, etc.), comparing `ocs_naive`, `ocs_smart`, and `eps` on `Qwen/Qwen2.5-3B-Instruct` (overridable via `--model`).
+* **[`run_topology_suite.sh`](./run_topology_suite.sh)**
+  * Multi-topology sweep wrapper around `run_disagg_benchmark.sh` that runs a list of symmetric and asymmetric topologies (default `--topologies 4x4,2x4,4x2`) back-to-back on a single 9-node CloudLab reservation while reusing warm workers.
+* **[`plot_poster_figures.py`](./plot_poster_figures.py)**
+  * Reproducible `matplotlib` plotting script that reads `results_cloudlab/` CSVs and generates 300-DPI `.png` and vector `.pdf` hardware evaluation charts under `results_cloudlab/poster_figures/`.
 * **[`disagg_inference/`](./disagg_inference/)**
-  * `common.py`: FP16 model loader, `/mydata` HF cache placement, zero-pickle contiguous FP16 KV-cache packing/unpacking, and framed TCP transfer helpers.
-  * `prefill_worker.py`: Prefill GPU server (`node0`, `node1`) generating token #1 + KV cache and streaming KV tensors over `10.10.1.x`.
-  * `decode_worker.py`: Decode GPU server (`node2`, `node3`) receiving KV frames on `10.10.1.3`/`10.10.1.4` and executing pipelined single-stream GPU decode.
-  * `coordinator.py`: Runs on `optical-switch`, drives identical workloads across `ocs_naive`, `ocs_smart`, and `eps`, logs **Total Job Time**, reconfigurations, TTFT, KV handoff delay, First ITL, and TPOT into CSV and Markdown tables.
+  * `common.py`: FP16 model loader (with SDPA-to-eager fallback for Pascal), `/mydata` HF cache placement, zero-pickle contiguous FP16 KV-cache packing/unpacking, and framed TCP transfer helpers.
+  * `prefill_worker.py`: Prefill GPU server (`node0`–`node{P-1}`) generating token #1 + KV cache and streaming KV tensors over `10.10.1.x`.
+  * `decode_worker.py`: Decode GPU server (`node{P}`–`node{P+D-1}`) receiving KV frames over `10.10.1.x` and executing pipelined single-stream GPU decode.
+  * `coordinator.py`: Runs on `optical-switch`, supports arbitrary `P+D` topologies, runs OdisCS's non-preemptive background Circuit Controller (overlapping mirror reconfigurations with GPU prefill), and logs **Total Job Time**, **Total / Proactive / Stalled Reconfigurations**, **TTFT**, **KV Handoff Delay**, **First ITL**, **TPOT**, and **TTLT / E2E** into CSV and Markdown tables.
 
 ---
 
@@ -108,16 +112,19 @@ Unlike an electrical Layer-2 Ethernet switch (which allows all-to-all packet swi
 2. **Physical Mirror Reconfiguration Delay ($T_{\text{reconfig}}$):** Changing the matching requires rotating MEMS mirrors or tuning lasers, causing a temporary blackout ($10\,\mu\text{s}$ to $10\text{ ms}$) on the reconfiguring ports.
 
 ### Step 1: Create & Instantiate `optical_profile.py`
-1. In CloudLab, go to **Experiments $\rightarrow$ Create Experiment Profile**.
-2. Click **Edit Source**, paste the contents of [`optical_profile.py`](./optical_profile.py), and save the profile.
-3. Click **Instantiate** to launch the 5-node star topology (`node0`–`node3` wired via 4 point-to-point links into `optical-switch`).
+1. In CloudLab, go to **Experiments $\rightarrow$ Create Experiment Profile** (or **Edit Source** on an existing profile).
+2. Paste the contents of [`optical_profile.py`](./optical_profile.py) and save the profile.
+3. Click **Instantiate** and configure the parameters:
+   * **`num_workers`:** `4` for a 5-node `2P+2D` cluster, or `8` for a 9-node cluster supporting `4P+4D`, `2P+4D`, `4P+2D`, and `2P+2D`.
+   * **`worker_hw_type`:** `c240g5` (Wisconsin Tesla P100 12 GB GPU nodes)
+   * **`switch_hw_type`:** `c220g5` (Wisconsin CPU switch/coordinator node)
 
 ### Automated Setup & Verification (From Your Laptop)
-Once all 5 nodes are **Ready (Green)** and your SSH key is registered under **Username $\rightarrow$ Manage SSH Keys** in CloudLab, you can automate the entire switch + GPU driver + PyTorch (`2.5.1+cu121` for Pascal `sm_60`) setup and verification from the **repository root**:
+Once all `N + 1` nodes are **Ready (Green)** and your SSH key is registered under **Username $\rightarrow$ Manage SSH Keys** in CloudLab, you can automate the entire switch + GPU driver + PyTorch (`2.5.1+cu121` for Pascal `sm_60`) setup and verification from the **repository root**:
 
-* **Where to find `<username>` and `<hostname>`:** Open your running CloudLab experiment page $\rightarrow$ click the **List View** tab $\rightarrow$ look at the **SSH command** column (`ssh <username>@<hostname>`). Copy the `<username>@<hostname>` part for `optical-switch` and `node0`–`node3`.
+* **Where to find `<username>` and `<hostname>`:** Open your running CloudLab experiment page $\rightarrow$ click the **List View** tab $\rightarrow$ look at the **SSH command** column (`ssh <username>@<hostname>`). Copy the `<username>@<hostname>` part for `optical-switch` and `node0`–`node{N-1}` (`node0`–`node3` for 5-node clusters; `node0`–`node7` for 9-node clusters).
 
-1. **Option A — Pass all 5 SSH targets directly in `<username>@<hostname>` format** (in exact order `switch node0 node1 node2 node3`):
+1. **Option A — Pass SSH targets directly in `<username>@<hostname>` format** (in exact order `switch node0 ... node{N-1}`):
    ```bash
    bash CloudLabScripts/setup_cluster.sh \
        <username>@<switch-hostname> \
@@ -137,7 +144,7 @@ Once all 5 nodes are **Ready (Green)** and your SSH key is registered under **Us
 2. **Option B — Save your hosts in an env file** (using [`cluster_hosts.env.example`](./cluster_hosts.env.example)):
    ```bash
    cp CloudLabScripts/cluster_hosts.env.example CloudLabScripts/cluster_hosts.env
-   # Edit CloudLabScripts/cluster_hosts.env with your 5 <username>@<hostname> strings from List View
+   # Edit CloudLabScripts/cluster_hosts.env with your 5 (or 9) <username>@<hostname> strings from List View
    bash CloudLabScripts/setup_cluster.sh --env CloudLabScripts/cluster_hosts.env
    bash CloudLabScripts/verify_cluster.sh --env CloudLabScripts/cluster_hosts.env
    ```
@@ -191,16 +198,16 @@ This creates the Open vSwitch optical bridge (`br-ocs`), assigns `10.10.1.254` t
 
 ---
 
-## Part 3: Real Disaggregated Prefill/Decode Inference Benchmark (`2P + 2D` on GPUs)
+## Part 3: Real Disaggregated Prefill/Decode Inference Benchmark (`P + D` GPUs)
 
-Once `setup_cluster.sh` and `verify_cluster.sh` pass, you can run a real **2-Prefill + 2-Decode** LLM inference workload across your 4 GPU nodes (`node0, node1` = Prefill; `node2, node3` = Decode) and compare **Total Job Time**, **Reconfigurations**, **KV Handoff Delay**, **First ITL**, **TTFT**, and **TPOT** across `ocs_naive`, `ocs_smart`, and `eps`.
+Once `setup_cluster.sh` and `verify_cluster.sh` pass, you can run real **`P`-Prefill + `D`-Decode** LLM inference workloads (`2P+2D`, `4P+4D`, `2P+4D`, `4P+2D`) across your GPU nodes (`node0`–`node{P-1}` = Prefill; `node{P}`–`node{P+D-1}` = Decode) and compare **Total Job Time**, **Total / Proactive / Stalled Reconfigurations**, **KV Handoff Delay**, **First ITL**, **TTFT**, **TPOT**, and **TTLT / E2E** across `ocs_naive`, `ocs_smart`, and `eps`.
 
 ### Architecture & Isolation
-* **Control Plane (`eno1` management IPs):** `coordinator.py` runs on `optical-switch` (stdlib Python only, no GPU libs needed), dispatches tokenized prompts to `node0`/`node1`, tracks Decode loads on `node2`/`node3`, and programs OVS `br-ocs`.
-* **Optical Data Plane (`10.10.1.1`–`10.10.1.4` over `br-ocs`):** `prefill_worker.py` stacks all FP16 `past_key_values` tensors into a contiguous buffer and streams raw bytes directly over TCP to `decode_worker.py` (`10.10.1.3` / `10.10.1.4`), physically traversing `optical-switch`.
+* **Control Plane (`eno1` management IPs):** `coordinator.py` runs on `optical-switch` (stdlib Python only, no GPU libs needed), dispatches tokenized prompts to Prefill workers (`node0`–`node{P-1}`), tracks Decode loads across `node{P}`–`node{P+D-1}`, and programs OVS `br-ocs`.
+* **Optical Data Plane (`10.10.1.1`–`10.10.1.{P+D}` over `br-ocs`):** `prefill_worker.py` stacks all FP16 `past_key_values` tensors into a contiguous buffer and streams raw bytes directly over TCP to `decode_worker.py`, physically traversing `optical-switch`. Surgical per-port OpenFlow updates (`apply_circuit_delta`) ensure reconfiguring one `(P, D)` pair never drops packets on other active circuits.
 * **Policies Compared:**
-  * **`ocs_naive` (`LOAD` + `greedy`):** Picks the strictly least-loaded Decode GPU (ignoring optical state) and immediately flips `br-ocs` between **State B** (`node0<->node2, node1<->node3`) and **State C** (`node0<->node3, node1<->node2`) when needed, exposing mirror thrashing and pipeline stalls.
-  * **`ocs_smart` (`CIRCUIT` + `wait`):** Reuses the active optical circuit whenever `load[connected] <= load[other] + load_tolerance` (default `2`) and drains active/queued transfers on the current circuit before switching states.
+  * **`ocs_naive` (`LOAD` + `greedy`, "Greedy"):** Picks the strictly least-loaded Decode GPU (round-robin tie-break, ignoring optical circuit state) and greedily flips ports whenever idle—exposing mirror thrashing and handoff stalls.
+  * **`ocs_smart` (`CIRCUIT` + `wait`, "OdisCS"):** Reuses active or already-reserved optical circuits whenever `load[d] <= min_load + load_tolerance` (default `2`; configurable via `--load-tolerance`, e.g., `0` for decode-heavy `2P+4D` runs) and uses a non-preemptive background Circuit Controller to execute mirror rotations **during GPU prefill** without interrupting active or earlier-reserved circuits.
   * **`eps` (Electrical Packet Switch Baseline):** Sets OVS `br-ocs` to all-to-all `actions=NORMAL` (`0 ms` mirror delay) and routes to the least-loaded Decode worker.
 
 ### Hardware Safeguards for Wisconsin `c240g5` (12 GB Tesla P100, Pascal `sm_60`)
@@ -253,7 +260,12 @@ Once `setup_cluster.sh` and `verify_cluster.sh` pass, you can run a real **2-Pre
        --reconfig-ms-list 1,5,10,20,50,100
    ```
 
-4. **Outputs:** Automatically downloaded to `results_cloudlab/<timestamp>_<P>P<D>D/` (`summary_comparison.md`, `summary_comparison.csv`, and per-request `requests_<mode>_<reconfig>ms.csv`).
+4. **Outputs & Results Figure Generation:**
+   * Benchmark runs are automatically downloaded to `results_cloudlab/<timestamp>_<P>P<D>D/` (`summary_comparison.md`, `summary_comparison.csv`, and per-request `requests_<mode>_<reconfig>ms.csv`).
+   * To regenerate the hardware results figures (`results_cloudlab/poster_figures/*.png` and `*.pdf`):
+     ```bash
+     python3 CloudLabScripts/plot_poster_figures.py
+     ```
 
 ---
 
